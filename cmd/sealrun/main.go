@@ -3,19 +3,23 @@
 package main
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"io"
 	"os"
 	"path/filepath"
+	"time"
 
 	"github.com/spf13/cobra"
 
+	"github.com/wlgns5376/sealrun/internal/approve"
 	"github.com/wlgns5376/sealrun/internal/audit"
 	"github.com/wlgns5376/sealrun/internal/backend"
 	"github.com/wlgns5376/sealrun/internal/backend/awssm"
 	"github.com/wlgns5376/sealrun/internal/backend/dotenv"
 	"github.com/wlgns5376/sealrun/internal/backend/ssm"
+	"github.com/wlgns5376/sealrun/internal/clip"
 	"github.com/wlgns5376/sealrun/internal/config"
 	"github.com/wlgns5376/sealrun/internal/run"
 )
@@ -30,13 +34,17 @@ func (c childExit) Error() string { return fmt.Sprintf("exit %d", int(c)) }
 
 func main() {
 	a := &app{
-		projectPath:  config.ProjectFile,
-		globalPath:   config.DefaultGlobalPath(),
-		auditPath:    audit.DefaultPath(),
-		settingsPath: defaultSettingsPath(),
-		stdin:        os.Stdin,
-		stdout:       os.Stdout,
-		stderr:       os.Stderr,
+		projectPath:    config.ProjectFile,
+		globalPath:     config.DefaultGlobalPath(),
+		auditPath:      audit.DefaultPath(),
+		settingsPath:   defaultSettingsPath(),
+		approve:        approve.Default.Ask,
+		clipClearAfter: clip.ClearAfter,
+		copy:           clip.Copy,
+		scheduleClear:  clip.ScheduleClear,
+		stdin:          os.Stdin,
+		stdout:         os.Stdout,
+		stderr:         os.Stderr,
 	}
 	os.Exit(execute(a, os.Args[1:]))
 }
@@ -71,9 +79,16 @@ type app struct {
 	// settingsPath is Claude Code's settings.json, checked by doctor for
 	// the guard hook.
 	settingsPath string
-	stdin        io.Reader
-	stdout       io.Writer
-	stderr       io.Writer
+	// approve asks the human for consent; nil means unavailable (exit 66).
+	approve func(ctx context.Context, names []string, command string, agent bool) (bool, error)
+	// clipClearAfter is the delay before get empties the clipboard and
+	// scheduleClear starts the detached process that does it.
+	clipClearAfter time.Duration
+	copy           func(ctx context.Context, value string) error
+	scheduleClear  func(value string, after time.Duration) error
+	stdin          io.Reader
+	stdout         io.Writer
+	stderr         io.Writer
 }
 
 func (a *app) loadConfig() (*config.Config, error) {
@@ -135,6 +150,8 @@ func newRootCmd(a *app) *cobra.Command {
 		newInitCmd(a),
 		newAddCmd(a),
 		newDoctorCmd(a),
+		newGetCmd(a),
+		newClipClearCmd(a),
 	)
 	return cmd
 }

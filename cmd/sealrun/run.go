@@ -2,6 +2,7 @@ package main
 
 import (
 	"os"
+	"strings"
 
 	"github.com/spf13/cobra"
 
@@ -34,6 +35,12 @@ Exit codes: the child's status is passed through. 64 configuration error,
 				return err
 			}
 			cwd, _ := os.Getwd()
+			var ask func([]string, bool) (bool, error)
+			if a.approve != nil {
+				ask = func(names []string, agent bool) (bool, error) {
+					return a.approve(cmd.Context(), names, strings.Join(args, " "), agent)
+				}
+			}
 			res, err := run.Run(cmd.Context(), run.Options{
 				Config:   cfg,
 				Backends: a.backends(cfg),
@@ -41,6 +48,7 @@ Exit codes: the child's status is passed through. 64 configuration error,
 				EnvFile:  envFile,
 				Agent:    agent,
 				NoMask:   noMask,
+				Approve:  ask,
 				Args:     args,
 				Stdin:    a.stdin,
 				Stdout:   a.stdout,
