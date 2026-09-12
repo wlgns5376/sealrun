@@ -1,0 +1,118 @@
+package main
+
+import (
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+)
+
+// noAWS makes the default credential chain fail fast without touching
+// the developer's real profiles.
+func noAWS(t *testing.T) {
+	t.Helper()
+	t.Setenv("AWS_ACCESS_KEY_ID", "")
+	t.Setenv("AWS_SECRET_ACCESS_KEY", "")
+	t.Setenv("AWS_PROFILE", "")
+	t.Setenv("AWS_SHARED_CREDENTIALS_FILE", "/nonexistent/credentials")
+	t.Setenv("AWS_CONFIG_FILE", "/nonexistent/config")
+	t.Setenv("AWS_EC2_METADATA_DISABLED", "true")
+	t.Setenv("AWS_CONTAINER_CREDENTIALS_RELATIVE_URI", "")
+}
+
+// squash collapses runs of whitespace so assertions ignore tab alignment.
+func squash(s string) string { return strings.Join(strings.Fields(s), " ") }
+
+func appendConfig(t *testing.T, a *app, extra string) {
+	t.Helper()
+	f, err := os.OpenFile(a.projectPath, os.O_APPEND|os.O_WRONLY, 0o600)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer f.Close()
+	if _, err := f.WriteString(extra); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestDoctorDotenv(t *testing.T) {
+	a, out, _ := fixture(t)
+	a.settingsPath = filepath.Join(t.TempDir(), "settings.json")
+	if err := os.WriteFile(a.settingsPath, []byte(`{"hooks":{"PreToolUse":[{"command":"/x/hooks/sealrun-guard.sh"}]}}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	code := execute(a, []string{"doctor"})
+	// "short" is 5 chars without mask=false → 67 outranks 0.
+	if code != 67 {
+		t.Fatalf("code = %d\n%s", code, out.String())
+	}
+	got := squash(out.String())
+	for _, want := range []string{
+		"config ok .sealrun.toml project",
+		"hook ok guard hook referenced",
+		"backend dotenv path=",
+		"x dotenv ok (len 17, masked)",
+		"flag dotenv ok (len 3, unmasked)",
+		"short dotenv FAIL value is 3 chars (< 8)",
+	} {
+		if !strings.Contains(got, want) {
+			t.Errorf("output missing %q:\n%s", want, got)
+		}
+	}
+	if strings.Contains(got, "testdata-secret") {
+		t.Fatalf("output leaks a value:\n%s", got)
+	}
+	data, _ := os.ReadFile(a.auditPath)
+	if !strings.Contains(string(data), `"cmd":"doctor"`) {
+		t.Fatalf("audit missing doctor event: %s", data)
+	}
+}
+
+func TestDoctorAuthAndHook(t *testing.T) {
+	noAWS(t)
+	a, out, _ := fixture(t)
+	a.settingsPath = filepath.Join(t.TempDir(), "settings.json")
+	if err := os.WriteFile(a.settingsPath, []byte(`{"hooks":{}}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	appendConfig(t, a, "\n[backend.awssm]\nregion = \"ap-northeast-2\"\nprofile = \"dev\"\n\n[secrets.\"aws/db\"]\nbackend = \"awssm\"\nkey = \"dev/db\"\nfield = \"password\"\n\n[secrets.\"aws/flag\"]\nbackend = \"ssm\"\nkey = \"/dev/flag\"\n")
+	code := execute(a, []string{"doctor"})
+	if code != 65 {
+		t.Fatalf("code = %d\n%s", code, out.String())
+	}
+	got := squash(out.String())
+	for _, want := range []string{
+		"hook missing guard hook not referenced",
+		"backend awssm region=ap-northeast-2 profile=dev",
+		"aws/db awssm AUTH run `aws login --profile dev`:",
+		"aws/flag ssm AUTH run `aws login`:",
+		"x dotenv ok (len 17, masked)",
+	} {
+		if !strings.Contains(got, want) {
+			t.Errorf("output missing %q:\n%s", want, got)
+		}
+	}
+}
+
+func TestDoctorConfigError(t *testing.T) {
+	a, out, _ := fixture(t)
+	appendConfig(t, a, "\n[secrets.\"bad\"]\nbackend = \"nope\"\nkey = \"K\"\n")
+	if code := execute(a, []string{"doctor"}); code != 64 {
+		t.Fatalf("code = %d\n%s", code, out.String())
+	}
+	if !strings.Contains(squash(out.String()), "config FAIL") {
+		t.Fatalf("output:\n%s", out.String())
+	}
+}
+
+func TestRunAWSAuthExit65(t *testing.T) {
+	noAWS(t)
+	a, _, errb := fixture(t)
+	appendConfig(t, a, "\n[secrets.\"aws/db\"]\nbackend = \"awssm\"\nkey = \"dev/db\"\n")
+	if code := execute(a, []string{"run", "--only", "aws/db", "--", "true"}); code != 65 {
+		t.Fatalf("code = %d\n%s", code, errb.String())
+	}
+	if !strings.Contains(errb.String(), "backend authentication failed") {
+		t.Fatalf("stderr:\n%s", errb.String())
+	}
+}

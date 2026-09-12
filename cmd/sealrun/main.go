@@ -7,12 +7,15 @@ import (
 	"fmt"
 	"io"
 	"os"
+	"path/filepath"
 
 	"github.com/spf13/cobra"
 
 	"github.com/wlgns5376/sealrun/internal/audit"
 	"github.com/wlgns5376/sealrun/internal/backend"
+	"github.com/wlgns5376/sealrun/internal/backend/awssm"
 	"github.com/wlgns5376/sealrun/internal/backend/dotenv"
+	"github.com/wlgns5376/sealrun/internal/backend/ssm"
 	"github.com/wlgns5376/sealrun/internal/config"
 	"github.com/wlgns5376/sealrun/internal/run"
 )
@@ -27,12 +30,13 @@ func (c childExit) Error() string { return fmt.Sprintf("exit %d", int(c)) }
 
 func main() {
 	a := &app{
-		projectPath: config.ProjectFile,
-		globalPath:  config.DefaultGlobalPath(),
-		auditPath:   audit.DefaultPath(),
-		stdin:       os.Stdin,
-		stdout:      os.Stdout,
-		stderr:      os.Stderr,
+		projectPath:  config.ProjectFile,
+		globalPath:   config.DefaultGlobalPath(),
+		auditPath:    audit.DefaultPath(),
+		settingsPath: defaultSettingsPath(),
+		stdin:        os.Stdin,
+		stdout:       os.Stdout,
+		stderr:       os.Stderr,
 	}
 	os.Exit(execute(a, os.Args[1:]))
 }
@@ -64,9 +68,12 @@ type app struct {
 	projectPath string
 	globalPath  string
 	auditPath   string
-	stdin       io.Reader
-	stdout      io.Writer
-	stderr      io.Writer
+	// settingsPath is Claude Code's settings.json, checked by doctor for
+	// the guard hook.
+	settingsPath string
+	stdin        io.Reader
+	stdout       io.Writer
+	stderr       io.Writer
 }
 
 func (a *app) loadConfig() (*config.Config, error) {
@@ -78,15 +85,33 @@ func (a *app) loadConfig() (*config.Config, error) {
 }
 
 // backends instantiates the backends the configuration can use. AWS
-// backends are added in a later milestone.
+// clients are created lazily, so listing secrets never loads credentials.
 func (a *app) backends(cfg *config.Config) map[string]backend.Backend {
 	path := config.DefaultDotenvPath
 	if cfg.Backends.Dotenv != nil {
 		path = cfg.Backends.Dotenv.Path
 	}
+	var smRegion, smProfile, ssmRegion string
+	if cfg.Backends.AWSSM != nil {
+		smRegion, smProfile = cfg.Backends.AWSSM.Region, cfg.Backends.AWSSM.Profile
+	}
+	if cfg.Backends.SSM != nil {
+		ssmRegion = cfg.Backends.SSM.Region
+	}
 	return map[string]backend.Backend{
 		config.BackendDotenv: dotenv.New(path),
+		config.BackendAWSSM:  awssm.New(smRegion, smProfile),
+		config.BackendSSM:    ssm.New(ssmRegion),
 	}
+}
+
+// defaultSettingsPath returns ~/.claude/settings.json.
+func defaultSettingsPath() string {
+	home, err := os.UserHomeDir()
+	if err != nil {
+		return ""
+	}
+	return filepath.Join(home, ".claude", "settings.json")
 }
 
 func (a *app) audit(e audit.Event) {
@@ -109,6 +134,7 @@ func newRootCmd(a *app) *cobra.Command {
 		newDescribeCmd(a),
 		newInitCmd(a),
 		newAddCmd(a),
+		newDoctorCmd(a),
 	)
 	return cmd
 }
