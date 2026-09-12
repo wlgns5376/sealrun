@@ -33,11 +33,18 @@ type childExit int
 func (c childExit) Error() string { return fmt.Sprintf("exit %d", int(c)) }
 
 func main() {
-	a := &app{
+	os.Exit(execute(newApp(), os.Args[1:]))
+}
+
+// newApp wires the real environment: config paths, audit log, clipboard
+// and approval dialog.
+func newApp() *app {
+	return &app{
 		projectPath:    config.ProjectFile,
 		globalPath:     config.DefaultGlobalPath(),
 		auditPath:      audit.DefaultPath(),
 		settingsPath:   defaultSettingsPath(),
+		homeDir:        homeDir(),
 		approve:        approve.Default.Ask,
 		clipClearAfter: clip.ClearAfter,
 		copy:           clip.Copy,
@@ -46,7 +53,6 @@ func main() {
 		stdout:         os.Stdout,
 		stderr:         os.Stderr,
 	}
-	os.Exit(execute(a, os.Args[1:]))
 }
 
 // execute runs the CLI and returns the process exit code.

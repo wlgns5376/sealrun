@@ -54,3 +54,12 @@ func TestInstallSkillNoHome(t *testing.T) {
 		t.Fatalf("code = %d", code)
 	}
 }
+
+// TestMainAppHasHome guards the wiring in main(): every path field must be
+// populated from the real environment.
+func TestMainAppHasHome(t *testing.T) {
+	a := newApp()
+	if a.homeDir == "" || a.settingsPath == "" || a.globalPath == "" || a.auditPath == "" {
+		t.Fatalf("unpopulated app: %+v", a)
+	}
+}
