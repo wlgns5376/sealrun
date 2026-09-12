@@ -1,0 +1,80 @@
+version: 2
+
+project_name: sealrun
+
+before:
+  hooks:
+    - go mod tidy
+    - go test ./...
+
+builds:
+  - id: sealrun
+    main: ./cmd/sealrun
+    binary: sealrun
+    env:
+      - CGO_ENABLED=0
+    goos:
+      - darwin
+      - linux
+    goarch:
+      - arm64
+      - amd64
+    ignore:
+      - goos: linux
+        goarch: arm64
+    ldflags:
+      - -s -w -X main.version={{ .Version }}
+    mod_timestamp: "{{ .CommitTimestamp }}"
+
+archives:
+  - id: default
+    formats: [tar.gz]
+    name_template: "{{ .ProjectName }}_{{ .Version }}_{{ .Os }}_{{ .Arch }}"
+    files:
+      - LICENSE
+      - README.md
+
+checksum:
+  name_template: checksums.txt
+
+snapshot:
+  version_template: "{{ incpatch .Version }}-next"
+
+changelog:
+  sort: asc
+  filters:
+    exclude:
+      - "^docs:"
+      - "^test:"
+      - "^ci:"
+      - "^chore:"
+
+release:
+  github:
+    owner: wlgns5376
+    name: sealrun
+  draft: false
+  prerelease: auto
+
+homebrew_casks:
+  - name: sealrun
+    repository:
+      owner: wlgns5376
+      name: homebrew-tap
+      branch: main
+      token: "{{ .Env.HOMEBREW_TAP_GITHUB_TOKEN }}"
+    directory: Casks
+    homepage: https://github.com/wlgns5376/sealrun
+    description: Run commands with secrets injected as env vars, without the caller ever seeing the values
+    license: Apache-2.0
+    binaries:
+      - sealrun
+    hooks:
+      post:
+        install: |
+          if OS.mac?
+            system_command "/usr/bin/xattr", args: ["-dr", "com.apple.quarantine", "#{staged_path}/sealrun"]
+          end
+    commit_author:
+      name: goreleaser-bot
+      email: wlgns5376@users.noreply.github.com
