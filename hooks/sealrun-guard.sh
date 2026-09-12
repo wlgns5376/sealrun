@@ -1,0 +1,82 @@
+#!/usr/bin/env bash
+# sealrun-guard.sh — Claude Code PreToolUse(Bash) hook.
+#
+# Blocks shell commands that would put secret VALUES in front of an AI
+# agent. Structure is fine (sealrun list / describe), values are not.
+#
+#   1. output commands (cat, grep, sed, head, ...) on dotenv files
+#   2. aws secretsmanager get-secret-value / batch-get-secret-value
+#   3. aws ssm get-parameter(s|-by-path) ... --with-decryption
+#   4. env / printenv / export -p run on their own (dump the environment)
+#   5. sealrun get, sealrun run --no-mask, sealrun run without --agent
+#
+# stdin:  PreToolUse hook JSON; tool_input.command is inspected.
+# stdout: a permissionDecision=deny JSON when blocked, nothing otherwise.
+# exit:   always 0 (a failing hook must never become an allow).
+#
+# Register in ~/.claude/settings.json:
+#   "hooks": {"PreToolUse": [{"matcher": "Bash", "hooks": [
+#     {"type": "command", "command": "/path/to/sealrun-guard.sh"}]}]}
+
+cmd=$(jq -r '.tool_input.command // ""' 2>/dev/null)
+[ -z "$cmd" ] && exit 0
+
+deny() {
+  jq -cn --arg reason "$1" '{hookSpecificOutput:{hookEventName:"PreToolUse",permissionDecision:"deny",permissionDecisionReason:$reason}}'
+  exit 0
+}
+
+hint='값이 필요하면 `sealrun run --agent --only <name> -- <cmd>` 로 주입하고, 구조만 필요하면 `sealrun list` / `sealrun describe <name>` 을 쓰세요.'
+
+# --- 1. dotenv file contents -------------------------------------------
+out_re='(^|[|&;()`]|[[:space:]])(cat|tac|nl|grep|egrep|fgrep|zgrep|sed|awk|gawk|nawk|head|tail|less|more|most|xxd|od|hexdump|strings|bat)([[:space:]]|$)'
+env_re='\.env($|[^[:alnum:]])'
+# Shared templates hold placeholders, not secrets: strip them before matching.
+stripped=$(printf '%s' "$cmd" | sed -E 's/\.env\.(example|sample|template|dist|defaults)[[:alnum:]_.-]*//g')
+if printf '%s' "$cmd" | grep -qE "$out_re" && printf '%s' "$stripped" | grep -qE "$env_re"; then
+  deny "[sealrun] .env 등 시크릿 파일 내용을 출력 명령으로 읽는 것을 차단했습니다. $hint"
+fi
+
+# --- 2. Secrets Manager values -----------------------------------------
+if printf '%s' "$cmd" | grep -qE '(^|[[:space:]])aws([[:space:]]+[^[:space:]]+)*[[:space:]]+secretsmanager[[:space:]]+(get-secret-value|batch-get-secret-value)([[:space:]]|$)'; then
+  deny "[sealrun] aws secretsmanager get-secret-value 는 값을 평문으로 출력하므로 차단했습니다. $hint"
+fi
+
+# --- 3. SSM decrypted parameters ---------------------------------------
+if printf '%s' "$cmd" | grep -qE '(^|[[:space:]])aws([[:space:]]+[^[:space:]]+)*[[:space:]]+ssm[[:space:]]+get-parameters?(-by-path)?([[:space:]]|$)' \
+   && printf '%s' "$cmd" | grep -qE -- '--with-decryption'; then
+  deny "[sealrun] aws ssm get-parameter --with-decryption 은 값을 평문으로 출력하므로 차단했습니다. $hint"
+fi
+
+# --- 4. environment dumps ----------------------------------------------
+# Split on pipes, ;, &&, || and newlines; a segment that is just env/printenv
+# (optionally with flags or variable names) dumps values. `env FOO=1 cmd`
+# runs a command and passes.
+while IFS= read -r seg; do
+  seg=$(printf '%s' "$seg" | sed -E 's/^[[:space:]]+//; s/[[:space:]]+$//')
+  [ -z "$seg" ] && continue
+  if printf '%s' "$seg" | grep -qE '^(/usr/bin/)?env([[:space:]]+-[0-9a-zA-Z-]+)*$'; then
+    deny "[sealrun] env 단독 실행은 환경변수 값을 모두 출력하므로 차단했습니다. $hint"
+  fi
+  if printf '%s' "$seg" | grep -qE '^(/usr/bin/)?printenv([[:space:]]|$)'; then
+    deny "[sealrun] printenv 는 환경변수 값을 출력하므로 차단했습니다. $hint"
+  fi
+  if printf '%s' "$seg" | grep -qE '^export[[:space:]]+-p([[:space:]]|$)'; then
+    deny "[sealrun] export -p 는 환경변수 값을 모두 출력하므로 차단했습니다. $hint"
+  fi
+done < <(printf '%s\n' "$cmd" | sed -E 's/\|\|/\n/g; s/&&/\n/g; s/[|;]/\n/g')
+
+# --- 5. sealrun misuse ---------------------------------------------------
+if printf '%s' "$cmd" | grep -qE '(^|[[:space:]])sealrun[[:space:]]+get([[:space:]]|$)'; then
+  deny "[sealrun] sealrun get 은 사람 전용입니다(클립보드/stdout 으로 값 노출). $hint"
+fi
+if printf '%s' "$cmd" | grep -qE '(^|[[:space:]])sealrun[[:space:]]+run([[:space:]]|$)'; then
+  if printf '%s' "$cmd" | grep -qE -- '(^|[[:space:]])--no-mask([[:space:]]|$)'; then
+    deny "[sealrun] sealrun run --no-mask 는 출력 마스킹을 끄므로 차단했습니다. --agent 로 실행하세요."
+  fi
+  if ! printf '%s' "$cmd" | grep -qE -- '(^|[[:space:]])--agent([[:space:]]|$)'; then
+    deny "[sealrun] 에이전트의 sealrun run 은 --agent 가 필수입니다: sealrun run --agent --only <name> -- <cmd>"
+  fi
+fi
+
+exit 0

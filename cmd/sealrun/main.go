@@ -79,6 +79,8 @@ type app struct {
 	// settingsPath is Claude Code's settings.json, checked by doctor for
 	// the guard hook.
 	settingsPath string
+	// homeDir is where install-skill writes (~/.claude, ~/.codex).
+	homeDir string
 	// approve asks the human for consent; nil means unavailable (exit 66).
 	approve func(ctx context.Context, names []string, command string, agent bool) (bool, error)
 	// clipClearAfter is the delay before get empties the clipboard and
@@ -120,13 +122,20 @@ func (a *app) backends(cfg *config.Config) map[string]backend.Backend {
 	}
 }
 
-// defaultSettingsPath returns ~/.claude/settings.json.
-func defaultSettingsPath() string {
+func homeDir() string {
 	home, err := os.UserHomeDir()
 	if err != nil {
 		return ""
 	}
-	return filepath.Join(home, ".claude", "settings.json")
+	return home
+}
+
+// defaultSettingsPath returns ~/.claude/settings.json.
+func defaultSettingsPath() string {
+	if home := homeDir(); home != "" {
+		return filepath.Join(home, ".claude", "settings.json")
+	}
+	return ""
 }
 
 func (a *app) audit(e audit.Event) {
@@ -152,6 +161,7 @@ func newRootCmd(a *app) *cobra.Command {
 		newDoctorCmd(a),
 		newGetCmd(a),
 		newClipClearCmd(a),
+		newInstallSkillCmd(a),
 	)
 	return cmd
 }

@@ -1,0 +1,68 @@
+#!/usr/bin/env bash
+# Runs sealrun-guard.sh against a table of commands and checks that each
+# one is blocked (deny) or passed as expected. Exit 1 on any mismatch.
+set -u
+here=$(cd "$(dirname "$0")" && pwd)
+hook="$here/sealrun-guard.sh"
+pass=0; fail=0
+
+check() { # check <deny|pass> <command>
+  local want=$1 cmd=$2 out got
+  out=$(jq -cn --arg c "$cmd" '{tool_name:"Bash",tool_input:{command:$c}}' | bash "$hook")
+  if printf '%s' "$out" | grep -q '"permissionDecision":"deny"'; then got=deny; else got=pass; fi
+  if [ "$got" = "$want" ]; then
+    pass=$((pass+1))
+  else
+    fail=$((fail+1)); printf 'FAIL want=%s got=%s: %s\n' "$want" "$got" "$cmd"
+  fi
+}
+
+# --- must be blocked ---------------------------------------------------
+check deny 'cat .env'
+check deny 'cat ./config/.env.local'
+check deny 'grep -n PASSWORD .env'
+check deny 'head -5 .env.production'
+check deny 'sed -n 1,10p app/.env'
+check deny 'xxd .env | head'
+check deny 'ls && cat .env.example .env'
+check deny 'aws secretsmanager get-secret-value --secret-id prod/db'
+check deny 'aws --profile dev secretsmanager batch-get-secret-value --secret-id-list a b'
+check deny 'aws ssm get-parameter --name /dev/db --with-decryption'
+check deny 'aws ssm get-parameters-by-path --path /dev --with-decryption --recursive'
+check deny 'env'
+check deny 'env -0'
+check deny '/usr/bin/env'
+check deny 'printenv'
+check deny 'printenv DB_PASSWORD'
+check deny 'cd app && printenv | sort'
+check deny 'export -p'
+check deny 'env | wc -l'
+check deny 'sealrun get db/password'
+check deny 'sealrun get db/password --stdout'
+check deny 'sealrun run --agent --no-mask --only x -- true'
+check deny 'sealrun run --only x -- mysql -e "select 1"'
+
+# --- must pass -----------------------------------------------------------
+check pass 'ls -la'
+check pass 'cat README.md'
+check pass 'cat .env.example'
+check pass 'grep -n DB_HOST .env.sample'
+check pass 'cp .env.example .env'
+check pass 'docker run --env-file .env app'
+check pass 'test -f .env && echo present'
+check pass 'aws secretsmanager list-secrets'
+check pass 'aws secretsmanager describe-secret --secret-id prod/db'
+check pass 'aws ssm get-parameter --name /dev/flag'
+check pass 'aws ssm describe-parameters'
+check pass 'env FOO=1 go test ./...'
+check pass 'export PATH=/usr/local/bin:$PATH'
+check pass 'sealrun list'
+check pass 'sealrun describe db/password'
+check pass 'sealrun doctor'
+check pass 'sealrun run --agent --only db/password -- mysql -e "select 1"'
+check pass 'sealrun add slack/webhook --backend dotenv --key SLACK_WEBHOOK_URL'
+check pass 'sealrun --help'
+check pass ''
+
+printf '%d passed, %d failed\n' "$pass" "$fail"
+[ "$fail" -eq 0 ]
