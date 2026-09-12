@@ -1,0 +1,28 @@
+version = 1
+
+[backend.dotenv]
+path = "secrets.env"
+
+[secrets."x"]
+backend = "dotenv"
+key = "X"
+
+[secrets."db/password"]
+backend = "dotenv"
+key = "DB_PASSWORD"
+env = "MYSQL_PWD"
+
+[secrets."short"]
+backend = "dotenv"
+key = "SHORT"
+
+[secrets."flag"]
+backend = "dotenv"
+key = "SHORT"
+env = "FLAG_X"
+mask = false
+
+[secrets."admin"]
+backend = "dotenv"
+key = "ADMIN"
+approve = true

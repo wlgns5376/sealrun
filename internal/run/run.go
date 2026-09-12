@@ -1,0 +1,340 @@
+// Package run resolves secrets, injects them into a child process and
+// masks the child's output.
+package run
+
+import (
+	"context"
+	"errors"
+	"fmt"
+	"io"
+	"os"
+	"os/exec"
+	"os/signal"
+	"sort"
+	"strings"
+	"sync"
+	"syscall"
+
+	"github.com/wlgns5376/sealrun/internal/backend"
+	"github.com/wlgns5376/sealrun/internal/backend/dotenv"
+	"github.com/wlgns5376/sealrun/internal/config"
+	"github.com/wlgns5376/sealrun/internal/mask"
+)
+
+// Exit codes owned by sealrun itself. A child's exit status is passed
+// through unchanged.
+const (
+	ExitConfig     = 64 // configuration or usage error
+	ExitAuth       = 65 // backend authentication missing or expired
+	ExitDenied     = 66 // approval denied, timed out or unavailable
+	ExitUnmaskable = 67 // value shorter than MinMaskableLen without mask=false
+	ExitNotFound   = 127
+)
+
+// RefScheme prefixes a value in --env-file that refers to a logical name.
+const RefScheme = "sealrun://"
+
+// Error carries the exit code sealrun should terminate with.
+type Error struct {
+	Code int
+	Err  error
+}
+
+func (e *Error) Error() string { return e.Err.Error() }
+func (e *Error) Unwrap() error { return e.Err }
+
+func fail(code int, format string, a ...any) *Error {
+	return &Error{Code: code, Err: fmt.Errorf(format, a...)}
+}
+
+// Options controls one run.
+type Options struct {
+	Config *config.Config
+	// Backends maps a backend name (config.BackendDotenv, ...) to an
+	// implementation. A secret whose backend is missing is a config error.
+	Backends map[string]backend.Backend
+	// Only restricts injection to these logical names. Empty means all.
+	Only []string
+	// EnvFile, when set, is a dotenv-style file whose "sealrun://name"
+	// values are resolved; other lines are passed through as plain variables.
+	EnvFile string
+	Agent   bool
+	NoMask  bool
+	// Approve is consulted once when any selected secret has approve=true.
+	// nil means approval is unavailable and such a run is denied.
+	Approve func(names []string, agent bool) (bool, error)
+	Args    []string
+	Env     []string // base environment; nil means os.Environ()
+	Stdin   io.Reader
+	Stdout  io.Writer
+	Stderr  io.Writer
+}
+
+// Result describes what happened, for the audit log.
+type Result struct {
+	Exit     int
+	Names    []string
+	Approved *bool
+}
+
+type resolved struct {
+	secret config.Secret
+	env    string
+	value  string
+}
+
+// Run executes opts.Args. A non-nil error is always an *Error whose Code
+// is the exit status to use. The child's own status is returned in
+// Result.Exit with a nil error.
+func Run(ctx context.Context, opts Options) (Result, error) {
+	var res Result
+	if len(opts.Args) == 0 {
+		return res, fail(ExitConfig, "no command given")
+	}
+	if opts.Agent && opts.NoMask {
+		return res, fail(ExitConfig, "--no-mask cannot be combined with --agent")
+	}
+	if opts.Agent && len(opts.Only) == 0 {
+		fmt.Fprintln(opts.Stderr, "sealrun: warning: --agent without --only injects every secret")
+	}
+
+	items, err := selectItems(opts)
+	if err != nil {
+		return res, err
+	}
+	for _, it := range items {
+		res.Names = append(res.Names, it.secret.Name)
+	}
+	res.Names = uniqueSorted(res.Names)
+
+	if err := resolveAll(ctx, opts, items); err != nil {
+		return res, err
+	}
+
+	var masked []mask.Secret
+	for _, it := range items {
+		s := it.secret
+		if s.Name == "" || !s.MaskEnabled() {
+			continue
+		}
+		if len(it.value) < config.MinMaskableLen && !s.MaskSpecified() {
+			return res, fail(ExitUnmaskable, "secret %q is shorter than %d characters; set mask = false to allow it", s.Name, config.MinMaskableLen)
+		}
+		if !opts.NoMask {
+			masked = append(masked, mask.Secret{Name: s.Name, Value: it.value})
+		}
+	}
+
+	var need []string
+	for _, it := range items {
+		if it.secret.Approve {
+			need = append(need, it.secret.Name)
+		}
+	}
+	if len(need) > 0 {
+		need = uniqueSorted(need)
+		if opts.Approve == nil {
+			return res, fail(ExitDenied, "secrets %v require approval, which is not available", need)
+		}
+		ok, err := opts.Approve(need, opts.Agent)
+		res.Approved = &ok
+		if err != nil {
+			return res, fail(ExitDenied, "approval failed: %w", err)
+		}
+		if !ok {
+			return res, fail(ExitDenied, "approval denied for %v", need)
+		}
+	}
+
+	env := opts.Env
+	if env == nil {
+		env = os.Environ()
+	}
+	for _, it := range items {
+		env = setEnv(env, it.env, it.value)
+	}
+
+	code, err := execute(ctx, opts, env, mask.New(masked))
+	res.Exit = code
+	return res, err
+}
+
+// selectItems picks the secrets to inject and the env names they go to.
+func selectItems(opts Options) ([]resolved, error) {
+	cfg := opts.Config
+	var items []resolved
+	if len(opts.Only) == 0 {
+		for _, s := range cfg.Secrets() {
+			items = append(items, resolved{secret: s, env: s.Env})
+		}
+	} else {
+		for _, name := range opts.Only {
+			s, ok := cfg.Get(name)
+			if !ok {
+				return nil, fail(ExitConfig, "unknown secret %q", name)
+			}
+			items = append(items, resolved{secret: s, env: s.Env})
+		}
+	}
+	if opts.EnvFile == "" {
+		return items, nil
+	}
+	f, err := os.Open(opts.EnvFile)
+	if err != nil {
+		return nil, fail(ExitConfig, "%s: %w", opts.EnvFile, err)
+	}
+	defer f.Close()
+	vars, err := dotenv.Parse(f)
+	if err != nil {
+		return nil, fail(ExitConfig, "%s: %w", opts.EnvFile, err)
+	}
+	keys := make([]string, 0, len(vars))
+	for k := range vars {
+		keys = append(keys, k)
+	}
+	sort.Strings(keys)
+	for _, k := range keys {
+		v := vars[k]
+		if !strings.HasPrefix(v, RefScheme) {
+			items = append(items, resolved{env: k, value: v})
+			continue
+		}
+		name := strings.TrimPrefix(v, RefScheme)
+		s, ok := cfg.Get(name)
+		if !ok {
+			return nil, fail(ExitConfig, "%s: %s: unknown secret %q", opts.EnvFile, k, name)
+		}
+		items = append(items, resolved{secret: s, env: k})
+	}
+	return items, nil
+}
+
+func resolveAll(ctx context.Context, opts Options, items []resolved) error {
+	cache := map[string]string{}
+	for i := range items {
+		s := items[i].secret
+		if s.Name == "" {
+			continue // plain env-file variable
+		}
+		if v, ok := cache[s.Name]; ok {
+			items[i].value = v
+			continue
+		}
+		b, ok := opts.Backends[s.Backend]
+		if !ok || b == nil {
+			return fail(ExitConfig, "secret %q: backend %q is not available", s.Name, s.Backend)
+		}
+		v, err := b.Resolve(ctx, s.Key, s.Field)
+		switch {
+		case errors.Is(err, backend.ErrAuth):
+			return fail(ExitAuth, "secret %q: %w", s.Name, err)
+		case err != nil:
+			return fail(ExitConfig, "secret %q: %w", s.Name, err)
+		}
+		cache[s.Name] = v
+		items[i].value = v
+	}
+	return nil
+}
+
+// execute starts the child, forwards SIGINT/SIGTERM to it and maps its
+// termination to an exit code.
+func execute(ctx context.Context, opts Options, env []string, m *mask.Masker) (int, error) {
+	cmd := exec.CommandContext(ctx, opts.Args[0], opts.Args[1:]...)
+	cmd.Env = env
+	cmd.Stdin = opts.Stdin
+
+	var wg sync.WaitGroup
+	var closers []*mask.Writer
+	if opts.NoMask {
+		cmd.Stdout = opts.Stdout
+		cmd.Stderr = opts.Stderr
+	} else {
+		for _, pair := range []struct {
+			dst  io.Writer
+			pipe func() (io.ReadCloser, error)
+		}{{opts.Stdout, cmd.StdoutPipe}, {opts.Stderr, cmd.StderrPipe}} {
+			r, err := pair.pipe()
+			if err != nil {
+				return ExitConfig, fail(ExitConfig, "pipe: %w", err)
+			}
+			w := m.NewWriter(pair.dst)
+			closers = append(closers, w)
+			wg.Add(1)
+			go func() {
+				defer wg.Done()
+				_, _ = io.Copy(w, r)
+			}()
+		}
+	}
+
+	if err := cmd.Start(); err != nil {
+		if errors.Is(err, exec.ErrNotFound) || errors.Is(err, os.ErrNotExist) {
+			return ExitNotFound, fail(ExitNotFound, "%s: %w", opts.Args[0], err)
+		}
+		return ExitConfig, fail(ExitConfig, "%s: %w", opts.Args[0], err)
+	}
+
+	sigs := make(chan os.Signal, 2)
+	signal.Notify(sigs, syscall.SIGINT, syscall.SIGTERM)
+	done := make(chan struct{})
+	go func() {
+		for {
+			select {
+			case s := <-sigs:
+				_ = cmd.Process.Signal(s)
+			case <-done:
+				return
+			}
+		}
+	}()
+
+	waitErr := cmd.Wait()
+	close(done)
+	signal.Stop(sigs)
+	wg.Wait()
+	for _, w := range closers {
+		_ = w.Close()
+	}
+	return exitStatus(waitErr), nil
+}
+
+// exitStatus maps cmd.Wait's error to a shell-style status: the child's
+// code, or 128+signal when it was killed by a signal.
+func exitStatus(err error) int {
+	if err == nil {
+		return 0
+	}
+	var ee *exec.ExitError
+	if !errors.As(err, &ee) {
+		return ExitConfig
+	}
+	if ws, ok := ee.Sys().(syscall.WaitStatus); ok && ws.Signaled() {
+		return 128 + int(ws.Signal())
+	}
+	return ee.ExitCode()
+}
+
+func setEnv(env []string, key, value string) []string {
+	prefix := key + "="
+	for i, kv := range env {
+		if strings.HasPrefix(kv, prefix) {
+			env[i] = prefix + value
+			return env
+		}
+	}
+	return append(env, prefix+value)
+}
+
+func uniqueSorted(in []string) []string {
+	seen := map[string]bool{}
+	var out []string
+	for _, s := range in {
+		if s != "" && !seen[s] {
+			seen[s] = true
+			out = append(out, s)
+		}
+	}
+	sort.Strings(out)
+	return out
+}

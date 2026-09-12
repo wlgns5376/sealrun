@@ -14,3 +14,7 @@ var ErrNotFound = errors.New("secret not found")
 type Backend interface {
 	Resolve(ctx context.Context, key, field string) (string, error)
 }
+
+// ErrAuth is returned (wrapped) when the backend cannot authenticate,
+// for example an expired AWS session. The run command maps it to exit 65.
+var ErrAuth = errors.New("backend authentication failed")
