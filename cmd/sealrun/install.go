@@ -2,9 +2,11 @@ package main
 
 import (
 	"bytes"
+	"encoding/json"
 	"fmt"
 	"os"
 	"path/filepath"
+	"strings"
 
 	"github.com/spf13/cobra"
 
@@ -57,9 +59,38 @@ Register the hook in %s (not done automatically):
 If guard-env-read.sh is registered there, replace it: sealrun-guard.sh
 covers all of its cases.
 `, filepath.Join(a.homeDir, ".claude", "settings.json"), hook)
+			if pluginInstalled(filepath.Join(a.homeDir, ".claude", "plugins", "installed_plugins.json")) {
+				fmt.Fprintf(a.stdout, `
+The sealrun Claude Code plugin is already installed. It provides the same
+skill and hook: do not register the hook above, and remove
+%s and %s, or both run twice.
+`, filepath.Dir(targets[0].dst), hook)
+			}
 			return nil
 		},
 	}
+}
+
+// pluginInstalled reports whether Claude Code's plugin registry lists a
+// plugin named sealrun from any marketplace. An unreadable registry counts
+// as not installed.
+func pluginInstalled(registry string) bool {
+	data, err := os.ReadFile(registry)
+	if err != nil {
+		return false
+	}
+	var r struct {
+		Plugins map[string]json.RawMessage `json:"plugins"`
+	}
+	if json.Unmarshal(data, &r) != nil {
+		return false
+	}
+	for id := range r.Plugins {
+		if strings.HasPrefix(id, "sealrun@") {
+			return true
+		}
+	}
+	return false
 }
 
 // installFile writes t.src from the embedded assets to t.dst and reports

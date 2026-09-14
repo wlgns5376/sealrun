@@ -8,6 +8,8 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and 
 ### Added
 
 - `CLAUDE.md` (agent instructions, `AGENTS.md` symlink for Codex), `docs/DEVELOPMENT.md`, `docs/ROADMAP.md`.
+- Claude Code plugin: the repository is also a plugin marketplace (`.claude-plugin/plugin.json`, `.claude-plugin/marketplace.json`, `hooks/hooks.json`), so `/plugin install sealrun@sealrun` installs the skill and registers the guard hook.
+- `install-skill` prints a notice when the sealrun plugin is already installed, to avoid running the skill and hook twice.
 
 ## [0.1.0] - unreleased
 

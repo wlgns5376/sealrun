@@ -33,13 +33,24 @@ sealrun doctor            # 설정, 백엔드 접근, 훅 설치 상태 점검
 sealrun run --only db/password -- mysql -h "$DB_HOST" -u app -e 'select 1'
 ```
 
-에이전트용 스킬과 가드 훅은 한 번만 설치합니다.
+에이전트용 스킬과 가드 훅은 한 번만 설치합니다. Claude Code 에서는 아래 두 방법 중 **하나만** 쓰세요. 둘 다 쓰면 스킬과 훅이 두 번 돌아갑니다.
+
+**Claude Code plugin** (훅 등록까지 자동):
+
+```
+/plugin marketplace add wlgns5376/sealrun
+/plugin install sealrun@sealrun
+```
+
+plugin 에는 스킬과 훅만 들어 있으니 바이너리는 위처럼 따로 설치합니다. 업데이트는 `/plugin marketplace update sealrun`.
+
+**`install-skill`** (Codex 에 스킬을 넣을 때도 이 방법):
 
 ```sh
 sealrun install-skill     # SKILL.md 를 ~/.claude/skills 와 ~/.codex/skills 에, 훅을 ~/.claude/hooks 에 복사
 ```
 
-그 다음 `~/.claude/settings.json` 에 훅을 등록합니다(명령이 스니펫을 출력해 줍니다).
+sealrun plugin 이 이미 설치돼 있으면 안내 문구를 출력합니다. 그렇지 않으면 `~/.claude/settings.json` 에 훅을 등록합니다(명령이 스니펫을 출력해 줍니다).
 
 ```json
 {

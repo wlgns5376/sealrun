@@ -27,6 +27,7 @@ How the code is organised, how to change it, and how to ship it. Rules that must
 | `hooks/sealrun-guard.sh`, `hooks/test.sh` | Claude Code `PreToolUse` deny hook and its case table |
 | `skills/sealrun/SKILL.md` | agent skill installed by `install-skill` |
 | `assets.go` | `//go:embed` of the hook and the skill |
+| `.claude-plugin/plugin.json`, `.claude-plugin/marketplace.json`, `hooks/hooks.json` | the repo as a Claude Code plugin and its own marketplace; the hook entry points at `${CLAUDE_PLUGIN_ROOT}/hooks/sealrun-guard.sh` |
 | `testdata/project` | fixture copied by `fixture()` in `cmd/sealrun/main_test.go` |
 | `.goreleaser.yaml`, `.github/workflows/release.yml` | release pipeline (see below) |
 | `.github/workflows/ci.yml`, `.golangci.yml` | CI: build, race tests, hook tests, golangci-lint |
@@ -113,7 +114,7 @@ The dialog needs a GUI session; from Claude Code run the command with the sandbo
 
 ## Release
 
-1. `CHANGELOG.md`: rename `[X.Y.Z] - unreleased` to the date, add the compare link.
+1. `CHANGELOG.md`: rename `[X.Y.Z] - unreleased` to the date, add the compare link. Set `version` in `.claude-plugin/plugin.json` to `X.Y.Z` — plugin users receive a new skill/hook only when that field changes.
 2. Make sure the repo is **public** — the cask downloads from the GitHub Release URL and 404s on a private repo.
 3. `git tag vX.Y.Z && git push origin vX.Y.Z`.
 4. `.github/workflows/release.yml` runs `goreleaser release --clean`: builds darwin arm64/amd64 and linux amd64, uploads archives and checksums to the GitHub Release, and pushes `Casks/sealrun.rb` to `wlgns5376/homebrew-tap`.

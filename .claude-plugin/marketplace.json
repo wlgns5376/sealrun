@@ -1,0 +1,12 @@
+{
+  "name": "sealrun",
+  "owner": { "name": "wlgns5376" },
+  "description": "sealrun agent skill and guard hook for Claude Code.",
+  "plugins": [
+    {
+      "name": "sealrun",
+      "source": "./",
+      "description": "Agent skill and guard hook for sealrun. Requires the sealrun binary."
+    }
+  ]
+}

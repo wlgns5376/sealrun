@@ -47,6 +47,41 @@ func TestInstallSkill(t *testing.T) {
 	}
 }
 
+func TestInstallSkillPluginNotice(t *testing.T) {
+	tests := []struct {
+		name     string
+		registry string // "" = no file
+		want     bool
+	}{
+		{"no registry", "", false},
+		{"other plugins", `{"version":2,"plugins":{"foo@bar":[]}}`, false},
+		{"name prefix only", `{"version":2,"plugins":{"sealrun-extra@bar":[]}}`, false},
+		{"sealrun plugin", `{"version":2,"plugins":{"foo@bar":[],"sealrun@sealrun":[]}}`, true},
+		{"broken json", `{`, false},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			a, out, _ := fixture(t)
+			a.homeDir = t.TempDir()
+			if tt.registry != "" {
+				dir := filepath.Join(a.homeDir, ".claude", "plugins")
+				if err := os.MkdirAll(dir, 0o755); err != nil {
+					t.Fatal(err)
+				}
+				if err := os.WriteFile(filepath.Join(dir, "installed_plugins.json"), []byte(tt.registry), 0o644); err != nil {
+					t.Fatal(err)
+				}
+			}
+			if code := execute(a, []string{"install-skill"}); code != 0 {
+				t.Fatalf("code = %d\n%s", code, out.String())
+			}
+			if got := strings.Contains(out.String(), "plugin is already installed"); got != tt.want {
+				t.Fatalf("notice = %v, want %v\n%s", got, tt.want, out.String())
+			}
+		})
+	}
+}
+
 func TestInstallSkillNoHome(t *testing.T) {
 	a, _, _ := fixture(t)
 	a.homeDir = ""

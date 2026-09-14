@@ -33,13 +33,24 @@ sealrun doctor            # config, backend access, hook installation
 sealrun run --only db/password -- mysql -h "$DB_HOST" -u app -e 'select 1'
 ```
 
-For agents, install the skill and the guard hook once:
+For agents, install the skill and the guard hook once. Use **one** of the two ways for Claude Code; with both, the skill and hook run twice.
+
+**Claude Code plugin** (registers the hook for you):
+
+```
+/plugin marketplace add wlgns5376/sealrun
+/plugin install sealrun@sealrun
+```
+
+The plugin ships only the skill and hook; install the binary as above. Update with `/plugin marketplace update sealrun`.
+
+**`install-skill`** (also the way to get the skill into Codex):
 
 ```sh
 sealrun install-skill     # copies SKILL.md to ~/.claude/skills and ~/.codex/skills, hook to ~/.claude/hooks
 ```
 
-Then add the hook to `~/.claude/settings.json` (the command prints the snippet):
+It prints a notice when the sealrun plugin is already installed. Otherwise add the hook to `~/.claude/settings.json` (the command prints the snippet):
 
 ```json
 {

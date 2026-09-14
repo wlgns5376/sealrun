@@ -19,6 +19,8 @@ The single progress record for sealrun. Read it before starting work; when an it
 - [ ] 30-second demo GIF for the README (`vhs` or `asciinema` + `agg`).
 - [ ] Run `FuzzWriter` in CI on a weekly schedule with a short `-fuzztime`.
 - [ ] `doctor`: compare the hash of the installed `~/.claude/hooks/sealrun-guard.sh` with the embedded one and say "outdated, run install-skill" when they differ.
+- [ ] `doctor`: treat an installed sealrun plugin as "hook ok" (today it only looks for `sealrun-guard.sh` in `settings.json`, so plugin users see the hook as missing), and warn when both plugin and `install-skill` files are present.
+- [ ] Plugin acceptance: `/plugin marketplace add wlgns5376/sealrun` + `/plugin install sealrun@sealrun` in a fresh session; the hook denies `cat .env`, the skill loads as `sealrun:sealrun`. Check whether it works while the repo is still private.
 
 ## Later — candidates, pick with the owner
 
@@ -34,6 +36,7 @@ The single progress record for sealrun. Read it before starting work; when an it
 
 ## Done
 
+- 2026-09-14 — Claude Code plugin packaging (`.claude-plugin/`, `hooks/hooks.json`); `install-skill` notices an installed sealrun plugin.
 - 2026-09-14 — Korean README, CHANGELOG, `CLAUDE.md` + `AGENTS.md`, this roadmap and `docs/DEVELOPMENT.md`.
 - 2026-09-14 — `wlgns5376/homebrew-tap` created (public, README only); `HOMEBREW_TAP_GITHUB_TOKEN` registered on this repo.
 - 2026-09-14 — Real AWS Secrets Manager check with a JSON test secret: `doctor` ok, `run --agent` masks the whole string, `field` on a 3-char value → 67, `mask = false` → 0, duplicate `env` across mappings → 64.

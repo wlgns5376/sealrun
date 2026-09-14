@@ -1,0 +1,9 @@
+{
+  "name": "sealrun",
+  "description": "Agent skill and guard hook for sealrun: use secrets in commands without the agent seeing their values. Requires the sealrun binary.",
+  "version": "0.1.0",
+  "author": { "name": "wlgns5376" },
+  "homepage": "https://github.com/wlgns5376/sealrun",
+  "repository": "https://github.com/wlgns5376/sealrun",
+  "license": "MIT"
+}
