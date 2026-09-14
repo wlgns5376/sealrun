@@ -73,14 +73,14 @@ func TestLoadMerge(t *testing.T) {
 	}
 
 	// Project backends win; global fills missing sections.
-	if got := cfg.Backends.AWSSM.Region; got != "ap-northeast-2" {
+	if got := cfg.Backends["awssm"].Region; got != "ap-northeast-2" {
 		t.Errorf("awssm region = %q, want project value", got)
 	}
-	if cfg.Backends.SSM == nil || cfg.Backends.SSM.Region != "us-east-1" {
-		t.Errorf("ssm should come from global, got %+v", cfg.Backends.SSM)
+	if got := cfg.Backends["ssm"].Region; got != "us-east-1" {
+		t.Errorf("ssm should come from global, got %+v", cfg.Backends["ssm"])
 	}
-	if cfg.Backends.Dotenv == nil || cfg.Backends.Dotenv.Path != DefaultDotenvPath {
-		t.Errorf("dotenv path should default to %q, got %+v", DefaultDotenvPath, cfg.Backends.Dotenv)
+	if want := filepath.Join(dir, DefaultDotenvPath); cfg.Backends["dotenv"].Path != want {
+		t.Errorf("dotenv path should default to %q, got %+v", want, cfg.Backends["dotenv"])
 	}
 
 	names := []string{}
@@ -117,6 +117,153 @@ func TestLoadMerge(t *testing.T) {
 	}
 	if s, _ := cfg.Get("db/password"); s.Key == "SHOULD_BE_SHADOWED" {
 		t.Error("global secret shadowed project secret")
+	}
+}
+
+func TestLoadNamedBackends(t *testing.T) {
+	root := t.TempDir()
+	projDir := filepath.Join(root, "proj")
+	globDir := filepath.Join(root, "glob")
+	for _, d := range []string{projDir, globDir} {
+		if err := os.MkdirAll(d, 0o700); err != nil {
+			t.Fatal(err)
+		}
+	}
+	proj := write(t, projDir, ProjectFile, `
+version = 1
+
+[backend.awssm]
+region = "ap-northeast-2"
+
+[backend.awssm.prod]
+profile = "prod"
+
+[backend.dotenv."tests/secrets"]
+path = "tests/secrets.env"
+
+[secrets."db/password"]
+backend = "awssm.prod"
+key = "prod/db"
+
+[secrets."test/token"]
+backend = "dotenv.tests/secrets"
+key = "TOKEN"
+
+[secrets."flag"]
+backend = "ssm"
+key = "/flag"
+`)
+	glob := write(t, globDir, "config.toml", `
+version = 1
+
+[backend.awssm.prod]
+profile = "shadowed"
+
+[backend.dotenv.shared]
+path = "shared.env"
+
+[secrets."shared/key"]
+backend = "dotenv.shared"
+key = "KEY"
+
+[secrets."local"]
+backend = "dotenv"
+key = "LOCAL"
+`)
+	cfg, err := Load(proj, glob)
+	if err != nil {
+		t.Fatal(err)
+	}
+	tests := []struct {
+		id   string
+		want Backend
+	}{
+		{"awssm", Backend{Kind: "awssm", Region: "ap-northeast-2"}},
+		{"awssm.prod", Backend{Kind: "awssm", Name: "prod", Profile: "prod"}},
+		{"dotenv.tests/secrets", Backend{Kind: "dotenv", Name: "tests/secrets", Path: filepath.Join(projDir, "tests", "secrets.env")}},
+		{"dotenv.shared", Backend{Kind: "dotenv", Name: "shared", Path: filepath.Join(globDir, "shared.env")}},
+		// Undeclared defaults: ssm used by a project secret, dotenv by a
+		// global one (so its .env sits next to the global file).
+		{"ssm", Backend{Kind: "ssm"}},
+		{"dotenv", Backend{Kind: "dotenv", Path: filepath.Join(globDir, DefaultDotenvPath)}},
+	}
+	for _, tc := range tests {
+		t.Run(tc.id, func(t *testing.T) {
+			got, ok := cfg.Backends[tc.id]
+			if !ok || got != tc.want {
+				t.Errorf("got %+v ok=%v, want %+v", got, ok, tc.want)
+			}
+			if ok && got.ID() != tc.id {
+				t.Errorf("ID() = %q", got.ID())
+			}
+		})
+	}
+	if len(cfg.Backends) != len(tests) {
+		t.Errorf("backends = %+v", cfg.Backends)
+	}
+}
+
+func TestLoadBackendErrors(t *testing.T) {
+	tests := []struct {
+		name string
+		toml string
+		want string
+	}{
+		{"undefined named", `version=1
+[secrets.a]
+backend="awssm.prod"
+key="k"`, `backend "awssm.prod" is not defined`},
+		{"reserved name", `version=1
+[backend.awssm.region]
+profile="x"`, `"region" is a setting of [backend.awssm]`},
+		{"invalid name", `version=1
+[backend.dotenv."Bad Name"]
+path="x"`, "invalid backend name"},
+		{"named dotenv without path", `version=1
+[backend.dotenv.x]`, "[backend.dotenv.x]: path is required"},
+		{"non-string setting", `version=1
+[backend.ssm.x]
+region=1`, "[backend.ssm.x] region: want a string"},
+		{"unknown kind in secret", `version=1
+[secrets.a]
+backend="vault.x"
+key="k"`, `unknown backend "vault.x"`},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			p := write(t, t.TempDir(), ProjectFile, tc.toml)
+			_, err := Load(p, "")
+			if err == nil || !strings.Contains(err.Error(), tc.want) {
+				t.Errorf("want error containing %q, got %v", tc.want, err)
+			}
+		})
+	}
+}
+
+func TestFindProject(t *testing.T) {
+	root := t.TempDir()
+	deep := filepath.Join(root, "a", "b")
+	if err := os.MkdirAll(deep, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if got := FindProject(deep); got != ProjectFile {
+		t.Errorf("no file: got %q", got)
+	}
+	want := write(t, root, ProjectFile, "version = 1\n")
+	tests := []struct{ dir, want string }{
+		{root, want},
+		{deep, want},
+	}
+	for _, tc := range tests {
+		t.Run(tc.dir, func(t *testing.T) {
+			if got := FindProject(tc.dir); got != tc.want {
+				t.Errorf("got %q, want %q", got, tc.want)
+			}
+		})
+	}
+	nearer := write(t, filepath.Join(root, "a"), ProjectFile, "version = 1\n")
+	if got := FindProject(deep); got != nearer {
+		t.Errorf("nearest: got %q, want %q", got, nearer)
 	}
 }
 

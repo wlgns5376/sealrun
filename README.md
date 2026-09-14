@@ -28,6 +28,7 @@ Or download a binary from [Releases](https://github.com/wlgns5376/sealrun/releas
 ```sh
 cd your-project
 sealrun init              # writes .sealrun.toml; maps keys of an existing .env automatically
+                          # (other files: sealrun init --dotenv secrets.env --dotenv tests/secrets.env)
 sealrun list              # names, backends, env vars — never values
 sealrun doctor            # config, backend access, hook installation
 sealrun run --only db/password -- mysql -h "$DB_HOST" -u app -e 'select 1'
@@ -65,7 +66,7 @@ It prints a notice when the sealrun plugin is already installed. Otherwise add t
 
 ## Configuration
 
-`.sealrun.toml` in the project root (commit it — it contains mappings, not values). Names missing there fall back to `~/.config/sealrun/config.toml` with the same schema.
+`.sealrun.toml` in the project root (commit it — it contains mappings, not values). sealrun uses the nearest one in the working directory or a parent, so it works from subdirectories. Names missing there fall back to `~/.config/sealrun/config.toml` with the same schema.
 
 ```toml
 version = 1
@@ -80,8 +81,15 @@ region = "ap-northeast-2"
 [backend.dotenv]
 path = ".env"
 
+[backend.awssm.prod]         # named instance, used as backend = "awssm.prod"
+region = "ap-northeast-2"
+profile = "prod"
+
+[backend.dotenv."tests/secrets"]
+path = "tests/secrets.env"   # relative to the file that declares it
+
 [secrets."db/password"]
-backend = "awssm"
+backend = "awssm.prod"
 key = "prod/user-api/db"
 field = "password"           # key inside a JSON secret; omit for the whole string
 env = "MYSQL_PWD"            # default: name upper-cased, "/" → "_"
@@ -105,11 +113,13 @@ mask = false                 # values shorter than 8 chars need this, or run fai
 
 Names match `[a-z0-9_-]+(/[a-z0-9_-]+)*`.
 
+Backends: `[backend.<kind>]` is the default instance (`backend = "<kind>"`), `[backend.<kind>.<name>]` a named one (`backend = "<kind>.<name>"`), so one project can use several dotenv files or AWS profiles. Instance names follow the secret name pattern and cannot be a setting of that kind (`region`, `profile`, `path`). Project and global files merge per instance; the project wins on the same ID. A relative dotenv `path` is resolved against the directory of the file that declares it; an undeclared default dotenv backend uses `.env` next to the file that defines the secret.
+
 ## Commands
 
 | command | does | exposes value? |
 |---|---|---|
-| `init` | create `.sealrun.toml`, mapping keys of an existing `.env` | no |
+| `init [--dotenv f]...` | create `.sealrun.toml`, mapping keys of an existing `.env` (or each `f`, declared as a dotenv backend named after its path: `tests/secrets.env` → `dotenv.tests/secrets`; a key found in several files gets the backend name as prefix) | no |
 | `list` | names, backend, env var, approve/mask flags | no |
 | `describe <name>` | backend, key, field, value length and shape, last use | no (length/shape only) |
 | `run [flags] -- cmd args...` | resolve → inject → exec → mask stdout/stderr | child process only |

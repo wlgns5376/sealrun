@@ -10,6 +10,14 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and 
 - `CLAUDE.md` (agent instructions, `AGENTS.md` symlink for Codex), `docs/DEVELOPMENT.md`, `docs/ROADMAP.md`.
 - Claude Code plugin: the repository is also a plugin marketplace (`.claude-plugin/plugin.json`, `.claude-plugin/marketplace.json`, `hooks/hooks.json`), so `/plugin install sealrun@sealrun` installs the skill and registers the guard hook.
 - `install-skill` prints a notice when the sealrun plugin is already installed, to avoid running the skill and hook twice.
+- Named backend instances: `[backend.<kind>.<name>]` used as `backend = "<kind>.<name>"`, for several dotenv files or AWS profiles in one configuration. Project and global files merge per instance.
+- `init --dotenv <file>` (repeatable): declare each file as a dotenv backend named after its path (`tests/secrets.env` → `dotenv.tests/secrets`) and map its keys; a key present in several files is prefixed with the backend name.
+- Skill: create `.sealrun.toml` with `sealrun init` when it is missing, treat any configured dotenv file as unreadable, and ask the user before dropping `approve = true` or adding `mask = false`.
+
+### Changed
+
+- `.sealrun.toml` is looked up in the working directory and then its parents, so commands work from subdirectories.
+- A relative dotenv `path` is resolved against the directory of the configuration file that declares it, not the working directory.
 
 ## [0.1.0] - unreleased
 

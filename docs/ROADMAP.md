@@ -29,6 +29,8 @@ The single progress record for sealrun. Read it before starting work; when an it
 - `SecretBinary` support in the Secrets Manager backend.
 - Expand a JSON secret into several env vars from one mapping (rejected for v1; revisit if mappings get long).
 - Guard hook coverage: `printenv NAME`, `python -c 'import os; os.environ'`, `node -e 'process.env'`, reads of dotenv paths referenced from `.sealrun.toml` that do not match `.env*`.
+- `profile` for the SSM backend (only `awssm` has one, so a named `ssm` instance can differ only by region).
+- `init` in a subdirectory of a project that already has `.sealrun.toml` refuses ("already exists") because of the upward search; decide whether nested project files should be allowed.
 - `sealrun audit` subcommand: filter the log by name / since / agent instead of `tail`ing JSONL.
 - Codex parity: Codex has no PreToolUse hook, so today only the skill guides it; investigate whether a sandbox policy or MCP wrapper can enforce the same rules.
 - Windows build: no approval dialog and no clipboard clear yet.
@@ -36,6 +38,7 @@ The single progress record for sealrun. Read it before starting work; when an it
 
 ## Done
 
+- 2026-09-14 — Named backend instances (`[backend.<kind>.<name>]`), per-instance project/global merge, dotenv paths relative to the declaring file, upward search for `.sealrun.toml`; repeatable `init --dotenv`; skill creates a missing `.sealrun.toml` itself and must ask before weakening `approve` / `mask`.
 - 2026-09-14 — Claude Code plugin packaging (`.claude-plugin/`, `hooks/hooks.json`); `install-skill` notices an installed sealrun plugin.
 - 2026-09-14 — Korean README, CHANGELOG, `CLAUDE.md` + `AGENTS.md`, this roadmap and `docs/DEVELOPMENT.md`.
 - 2026-09-14 — `wlgns5376/homebrew-tap` created (public, README only); `HOMEBREW_TAP_GITHUB_TOKEN` registered on this repo.

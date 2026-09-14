@@ -1,9 +1,10 @@
 // Package config loads and merges sealrun configuration files.
 //
-// Two files are consulted: the project file (.sealrun.toml in the working
-// directory, committed to git) and the global fallback
-// (~/.config/sealrun/config.toml). Secrets defined in the project file win;
-// the global file only contributes names the project file does not define.
+// Two files are consulted: the project file (the nearest .sealrun.toml in
+// the working directory or a parent, committed to git) and the global
+// fallback (~/.config/sealrun/config.toml). Secrets and backends defined in
+// the project file win; the global file only contributes names the project
+// file does not define.
 package config
 
 import (
@@ -12,6 +13,7 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"sort"
 	"strings"
 
@@ -47,32 +49,40 @@ var (
 
 // Config is the merged, validated configuration.
 type Config struct {
-	Backends Backends
+	// Backends maps a backend ID ("awssm", "dotenv.tests/secrets") to its
+	// settings: every declared backend plus the default instance of each
+	// kind a secret uses without declaring it.
+	Backends map[string]Backend
 	secrets  map[string]Secret
 }
 
-// Backends holds per-backend connection settings. A nil entry means the
-// backend uses its defaults.
-type Backends struct {
-	AWSSM  *AWSSM
-	SSM    *SSM
-	Dotenv *Dotenv
+// Backend is one backend instance. [backend.<kind>] is the default
+// instance (empty Name, ID "<kind>"); [backend.<kind>.<name>] is a named
+// instance with ID "<kind>.<name>".
+type Backend struct {
+	Kind    string
+	Name    string
+	Region  string // awssm, ssm
+	Profile string // awssm
+	// Path is the dotenv file; a relative path is joined with the directory
+	// of the configuration file that declared the backend.
+	Path string
 }
 
-// AWSSM configures the AWS Secrets Manager backend.
-type AWSSM struct {
-	Region  string `toml:"region"`
-	Profile string `toml:"profile"`
+// ID is the value a secret's backend field uses to refer to b.
+func (b Backend) ID() string {
+	if b.Name == "" {
+		return b.Kind
+	}
+	return b.Kind + "." + b.Name
 }
 
-// SSM configures the AWS SSM Parameter Store backend.
-type SSM struct {
-	Region string `toml:"region"`
-}
-
-// Dotenv configures the dotenv file backend.
-type Dotenv struct {
-	Path string `toml:"path"`
+// settings lists the keys each backend kind accepts. They cannot be used
+// as instance names: [backend.awssm.region] would be ambiguous.
+var settings = map[string][]string{
+	BackendAWSSM:  {"region", "profile"},
+	BackendSSM:    {"region"},
+	BackendDotenv: {"path"},
 }
 
 // Secret is one logical secret mapping.
@@ -148,29 +158,38 @@ func Load(projectPath, globalPath string) (*Config, error) {
 		return nil, ErrNotFound
 	}
 
-	cfg := &Config{secrets: map[string]Secret{}}
-	if projOK {
-		cfg.Backends = proj.backends()
-		for k, v := range proj.secrets {
-			cfg.secrets[k] = v
+	cfg := &Config{Backends: map[string]Backend{}, secrets: map[string]Secret{}}
+	dirs := map[string]string{}
+	for _, p := range []*parsed{proj, glob} {
+		if p == nil {
+			continue
 		}
-	}
-	if globOK {
-		gb := glob.backends()
-		if cfg.Backends.AWSSM == nil {
-			cfg.Backends.AWSSM = gb.AWSSM
+		dirs[p.source] = p.dir
+		for id, b := range p.backends {
+			if _, exists := cfg.Backends[id]; !exists {
+				cfg.Backends[id] = b
+			}
 		}
-		if cfg.Backends.SSM == nil {
-			cfg.Backends.SSM = gb.SSM
-		}
-		if cfg.Backends.Dotenv == nil {
-			cfg.Backends.Dotenv = gb.Dotenv
-		}
-		for k, v := range glob.secrets {
+		for k, v := range p.secrets {
 			if _, exists := cfg.secrets[k]; !exists {
 				cfg.secrets[k] = v
 			}
 		}
+	}
+
+	for _, s := range cfg.Secrets() {
+		if _, ok := cfg.Backends[s.Backend]; ok {
+			continue
+		}
+		kind, name, named := strings.Cut(s.Backend, ".")
+		if named {
+			return nil, fmt.Errorf("secret %q: backend %q is not defined (add [backend.%s.%q])", s.Name, s.Backend, kind, name)
+		}
+		b, err := newBackend(kind, "", nil, dirs[s.Source])
+		if err != nil {
+			return nil, err
+		}
+		cfg.Backends[s.Backend] = b
 	}
 
 	byEnv := map[string]string{}
@@ -185,13 +204,9 @@ func Load(projectPath, globalPath string) (*Config, error) {
 
 // file mirrors the TOML layout.
 type file struct {
-	Version int `toml:"version"`
-	Backend struct {
-		AWSSM  *AWSSM  `toml:"awssm"`
-		SSM    *SSM    `toml:"ssm"`
-		Dotenv *Dotenv `toml:"dotenv"`
-	} `toml:"backend"`
-	Secrets map[string]rawSecret `toml:"secrets"`
+	Version int                       `toml:"version"`
+	Backend map[string]map[string]any `toml:"backend"`
+	Secrets map[string]rawSecret      `toml:"secrets"`
 }
 
 type rawSecret struct {
@@ -204,12 +219,108 @@ type rawSecret struct {
 }
 
 type parsed struct {
-	f       file
-	secrets map[string]Secret
+	f        file
+	source   string
+	dir      string
+	backends map[string]Backend
+	secrets  map[string]Secret
 }
 
-func (p *parsed) backends() Backends {
-	return Backends{AWSSM: p.f.Backend.AWSSM, SSM: p.f.Backend.SSM, Dotenv: p.f.Backend.Dotenv}
+// parseBackends turns the [backend] tables of one file into instances.
+// Inside [backend.<kind>], string keys configure the default instance and
+// sub-tables are named instances. Unknown kinds are ignored.
+func parseBackends(raw map[string]map[string]any, dir string) (map[string]Backend, error) {
+	out := map[string]Backend{}
+	for kind, table := range raw {
+		keys, known := settings[kind]
+		if !known {
+			continue
+		}
+		def := map[string]any{}
+		for k, v := range table {
+			sub, isTable := v.(map[string]any)
+			if !isTable {
+				def[k] = v
+				continue
+			}
+			if slices.Contains(keys, k) {
+				return nil, fmt.Errorf("[backend.%s.%s]: %q is a setting of [backend.%s], not a backend name", kind, k, k, kind)
+			}
+			if !nameRe.MatchString(k) {
+				return nil, fmt.Errorf("[backend.%s.%q]: invalid backend name (want %s)", kind, k, nameRe)
+			}
+			b, err := newBackend(kind, k, sub, dir)
+			if err != nil {
+				return nil, err
+			}
+			out[b.ID()] = b
+		}
+		if len(def) > 0 || len(table) == 0 {
+			b, err := newBackend(kind, "", def, dir)
+			if err != nil {
+				return nil, err
+			}
+			out[kind] = b
+		}
+	}
+	return out, nil
+}
+
+// newBackend builds one instance from its table; t may be nil for an
+// undeclared default instance.
+func newBackend(kind, name string, t map[string]any, dir string) (Backend, error) {
+	b := Backend{Kind: kind, Name: name}
+	str := func(key string) (string, error) {
+		v, ok := t[key]
+		if !ok {
+			return "", nil
+		}
+		s, ok := v.(string)
+		if !ok {
+			return "", fmt.Errorf("[backend.%s] %s: want a string", b.ID(), key)
+		}
+		return s, nil
+	}
+	var err error
+	switch kind {
+	case BackendAWSSM:
+		if b.Region, err = str("region"); err == nil {
+			b.Profile, err = str("profile")
+		}
+	case BackendSSM:
+		b.Region, err = str("region")
+	case BackendDotenv:
+		if b.Path, err = str("path"); err != nil {
+			break
+		}
+		if b.Path == "" {
+			if name != "" {
+				return b, fmt.Errorf("[backend.%s]: path is required", b.ID())
+			}
+			b.Path = DefaultDotenvPath
+		}
+		if !filepath.IsAbs(b.Path) {
+			b.Path = filepath.Join(dir, b.Path)
+		}
+	}
+	return b, err
+}
+
+// FindProject returns the nearest ProjectFile in dir or one of its
+// parents, or ProjectFile (relative to the working directory) when there
+// is none.
+func FindProject(dir string) string {
+	for {
+		p := filepath.Join(dir, ProjectFile)
+		if _, err := os.Stat(p); err == nil {
+			return p
+		}
+		parent := filepath.Dir(dir)
+		if parent == dir {
+			return ProjectFile
+		}
+		dir = parent
+	}
 }
 
 func loadFile(path, source string) (*parsed, bool, error) {
@@ -223,15 +334,15 @@ func loadFile(path, source string) (*parsed, bool, error) {
 	if err != nil {
 		return nil, false, fmt.Errorf("%s: %w", path, err)
 	}
-	p := &parsed{secrets: map[string]Secret{}}
+	p := &parsed{source: source, dir: filepath.Dir(path), secrets: map[string]Secret{}}
 	if err := toml.Unmarshal(data, &p.f); err != nil {
 		return nil, false, fmt.Errorf("%s: %w", path, err)
 	}
 	if p.f.Version != Version {
 		return nil, false, fmt.Errorf("%s: unsupported version %d (want %d)", path, p.f.Version, Version)
 	}
-	if p.f.Backend.Dotenv != nil && p.f.Backend.Dotenv.Path == "" {
-		p.f.Backend.Dotenv.Path = DefaultDotenvPath
+	if p.backends, err = parseBackends(p.f.Backend, p.dir); err != nil {
+		return nil, false, fmt.Errorf("%s: %w", path, err)
 	}
 	for name, raw := range p.f.Secrets {
 		s, err := validate(name, raw, source)
@@ -247,14 +358,16 @@ func validate(name string, raw rawSecret, source string) (Secret, error) {
 	if !nameRe.MatchString(name) {
 		return Secret{}, fmt.Errorf("invalid name (want %s)", nameRe)
 	}
-	switch raw.Backend {
+	if raw.Backend == "" {
+		return Secret{}, errors.New("backend is required")
+	}
+	kind, _, _ := strings.Cut(raw.Backend, ".")
+	switch kind {
 	case BackendAWSSM, BackendSSM:
 	case BackendDotenv:
 		if raw.Field != "" {
 			return Secret{}, errors.New("field is not supported by the dotenv backend")
 		}
-	case "":
-		return Secret{}, errors.New("backend is required")
 	default:
 		return Secret{}, fmt.Errorf("unknown backend %q", raw.Backend)
 	}

@@ -39,8 +39,9 @@ func main() {
 // newApp wires the real environment: config paths, audit log, clipboard
 // and approval dialog.
 func newApp() *app {
+	wd, _ := os.Getwd()
 	return &app{
-		projectPath:    config.ProjectFile,
+		projectPath:    config.FindProject(wd),
 		globalPath:     config.DefaultGlobalPath(),
 		auditPath:      audit.DefaultPath(),
 		settingsPath:   defaultSettingsPath(),
@@ -110,22 +111,18 @@ func (a *app) loadConfig() (*config.Config, error) {
 // backends instantiates the backends the configuration can use. AWS
 // clients are created lazily, so listing secrets never loads credentials.
 func (a *app) backends(cfg *config.Config) map[string]backend.Backend {
-	path := config.DefaultDotenvPath
-	if cfg.Backends.Dotenv != nil {
-		path = cfg.Backends.Dotenv.Path
+	out := make(map[string]backend.Backend, len(cfg.Backends))
+	for id, b := range cfg.Backends {
+		switch b.Kind {
+		case config.BackendDotenv:
+			out[id] = dotenv.New(b.Path)
+		case config.BackendAWSSM:
+			out[id] = awssm.New(b.Region, b.Profile)
+		case config.BackendSSM:
+			out[id] = ssm.New(b.Region)
+		}
 	}
-	var smRegion, smProfile, ssmRegion string
-	if cfg.Backends.AWSSM != nil {
-		smRegion, smProfile = cfg.Backends.AWSSM.Region, cfg.Backends.AWSSM.Profile
-	}
-	if cfg.Backends.SSM != nil {
-		ssmRegion = cfg.Backends.SSM.Region
-	}
-	return map[string]backend.Backend{
-		config.BackendDotenv: dotenv.New(path),
-		config.BackendAWSSM:  awssm.New(smRegion, smProfile),
-		config.BackendSSM:    ssm.New(ssmRegion),
-	}
+	return out
 }
 
 func homeDir() string {

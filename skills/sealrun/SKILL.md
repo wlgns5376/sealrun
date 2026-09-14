@@ -12,6 +12,20 @@ workaround to look for.
 
 ## Workflow
 
+0. **No `.sealrun.toml` yet?** (`sealrun list` exits 64 with "no
+   configuration file".) Create it yourself in the project root. It holds
+   mappings, never values:
+
+   ```sh
+   sealrun init                                              # maps keys of .env
+   sealrun init --dotenv secrets.env --dotenv tests/secrets.env   # other/several files
+   ```
+
+   Each `--dotenv` file becomes a backend named after its path
+   (`tests/secrets.env` → `dotenv.tests/secrets`).
+
+   If you do not know which file holds the secrets, ask the user for the
+   file name; do not open files to find out. Then continue with step 1.
 1. **Look before you ask.** `sealrun list` shows every logical name, its
    backend and env var. `sealrun describe <name>` adds key, field, value
    length and shape. Most tasks end here (you learn the env var name and
@@ -43,13 +57,19 @@ workaround to look for.
    ```sh
    sealrun add api/token --backend awssm --key prod/service/api --field token
    sealrun add slack/webhook --backend dotenv --key SLACK_WEBHOOK_URL
+   sealrun add prod/db --backend awssm.prod --key prod/db --field password
    ```
 
-   Then ask the user to make sure the value exists in that backend.
+   A named backend (`awssm.prod`) must already be declared as
+   `[backend.awssm.prod]` in `.sealrun.toml`. Then ask the user to make
+   sure the value exists in that backend.
 
 ## Never
 
-- Read `.env*` files with cat/grep/sed/head or similar.
+- Read dotenv files (`.env*`, `*.env`, or the `path` under
+  `[backend.dotenv]`) with cat/grep/sed/head/diff/python or any other tool.
+- Remove `approve = true` from, or add `mask = false` to, a mapping in
+  `.sealrun.toml` without the user's explicit OK.
 - Run `env`, `printenv`, `export -p`.
 - Call `aws secretsmanager get-secret-value` or `aws ssm get-parameter --with-decryption`.
 - Use `sealrun get` (human-only, copies to clipboard) or `sealrun run --no-mask`.

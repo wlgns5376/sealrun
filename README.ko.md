@@ -28,6 +28,7 @@ brew install --cask wlgns5376/tap/sealrun
 ```sh
 cd your-project
 sealrun init              # .sealrun.toml 생성. 기존 .env 의 키를 자동으로 매핑
+                          # (다른 파일: sealrun init --dotenv secrets.env --dotenv tests/secrets.env)
 sealrun list              # 이름·백엔드·환경변수만 표시, 값은 절대 안 나옴
 sealrun doctor            # 설정, 백엔드 접근, 훅 설치 상태 점검
 sealrun run --only db/password -- mysql -h "$DB_HOST" -u app -e 'select 1'
@@ -65,7 +66,7 @@ sealrun plugin 이 이미 설치돼 있으면 안내 문구를 출력합니다. 
 
 ## 설정
 
-프로젝트 루트의 `.sealrun.toml` (커밋해도 됩니다. 매핑만 있고 값은 없습니다). 여기 없는 이름은 같은 스키마의 `~/.config/sealrun/config.toml` 에서 찾습니다.
+프로젝트 루트의 `.sealrun.toml` (커밋해도 됩니다. 매핑만 있고 값은 없습니다). 현재 폴더부터 위로 올라가며 처음 만나는 파일을 쓰므로 하위 폴더에서 실행해도 됩니다. 여기 없는 이름은 같은 스키마의 `~/.config/sealrun/config.toml` 에서 찾습니다.
 
 ```toml
 version = 1
@@ -80,8 +81,15 @@ region = "ap-northeast-2"
 [backend.dotenv]
 path = ".env"
 
+[backend.awssm.prod]         # 이름 붙인 backend. backend = "awssm.prod" 로 사용
+region = "ap-northeast-2"
+profile = "prod"
+
+[backend.dotenv."tests/secrets"]
+path = "tests/secrets.env"   # 이 backend 를 선언한 설정 파일의 폴더 기준
+
 [secrets."db/password"]
-backend = "awssm"
+backend = "awssm.prod"
 key = "prod/user-api/db"
 field = "password"           # JSON 시크릿 안의 키. 문자열 전체를 쓰려면 생략
 env = "MYSQL_PWD"            # 기본값: 이름을 대문자로, "/" → "_"
@@ -105,11 +113,13 @@ mask = false                 # 8자 미만 값은 이 설정이 없으면 67 로
 
 이름은 `[a-z0-9_-]+(/[a-z0-9_-]+)*` 형식이어야 합니다.
 
+Backend: `[backend.<종류>]` 는 기본 backend(`backend = "<종류>"`), `[backend.<종류>.<이름>]` 은 이름 붙인 backend(`backend = "<종류>.<이름>"`)입니다. 그래서 한 프로젝트에서 dotenv 파일이나 AWS profile 을 여러 개 쓸 수 있습니다. backend 이름은 시크릿 이름과 같은 형식이고, 그 종류의 설정 키(`region`, `profile`, `path`)는 이름으로 쓸 수 없습니다. 프로젝트와 global 설정은 backend 단위로 합치며, 같은 이름이면 프로젝트 것을 씁니다. dotenv 의 상대 `path` 는 그 backend 를 선언한 설정 파일의 폴더 기준입니다. 선언하지 않은 기본 dotenv backend 는 시크릿을 정의한 설정 파일 옆의 `.env` 를 씁니다.
+
 ## 명령
 
 | 명령 | 하는 일 | 값 노출? |
 |---|---|---|
-| `init` | `.sealrun.toml` 생성, 기존 `.env` 의 키 매핑 | 없음 |
+| `init [--dotenv f]...` | `.sealrun.toml` 생성, 기존 `.env`(또는 각 `f`) 의 키 매핑. `f` 는 경로에서 딴 이름의 dotenv backend 로 선언됨(`tests/secrets.env` → `dotenv.tests/secrets`). 여러 파일에 같은 키가 있으면 시크릿 이름 앞에 backend 이름을 붙임 | 없음 |
 | `list` | 이름, 백엔드, 환경변수, approve/mask 플래그 | 없음 |
 | `describe <name>` | 백엔드, 키, 필드, 값 길이와 형태, 마지막 사용 | 없음 (길이·형태만) |
 | `run [flags] -- cmd args...` | 해석 → 주입 → 실행 → stdout/stderr 마스킹 | 자식 프로세스만 |

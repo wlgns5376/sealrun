@@ -41,6 +41,7 @@ func TestDoctorDotenv(t *testing.T) {
 	if err := os.WriteFile(a.settingsPath, []byte(`{"hooks":{"PreToolUse":[{"command":"/x/hooks/sealrun-guard.sh"}]}}`), 0o600); err != nil {
 		t.Fatal(err)
 	}
+	appendConfig(t, a, "\n[backend.dotenv.extra]\npath = \"secrets.env\"\n\n[secrets.\"extra/x\"]\nbackend = \"dotenv.extra\"\nkey = \"X\"\n")
 	code := execute(a, []string{"doctor"})
 	// "short" is 5 chars without mask=false → 67 outranks 0.
 	if code != 67 {
@@ -51,6 +52,8 @@ func TestDoctorDotenv(t *testing.T) {
 		"config ok .sealrun.toml project",
 		"hook ok guard hook referenced",
 		"backend dotenv path=",
+		"backend dotenv.extra path=secrets.env ok secrets.env",
+		"extra/x dotenv.extra ok (len 17, masked)",
 		"x dotenv ok (len 17, masked)",
 		"flag dotenv ok (len 3, unmasked)",
 		"short dotenv FAIL value is 3 chars (< 8)",
@@ -75,7 +78,7 @@ func TestDoctorAuthAndHook(t *testing.T) {
 	if err := os.WriteFile(a.settingsPath, []byte(`{"hooks":{}}`), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	appendConfig(t, a, "\n[backend.awssm]\nregion = \"ap-northeast-2\"\nprofile = \"dev\"\n\n[secrets.\"aws/db\"]\nbackend = \"awssm\"\nkey = \"dev/db\"\nfield = \"password\"\n\n[secrets.\"aws/flag\"]\nbackend = \"ssm\"\nkey = \"/dev/flag\"\n")
+	appendConfig(t, a, "\n[backend.awssm]\nregion = \"ap-northeast-2\"\nprofile = \"dev\"\n\n[secrets.\"aws/db\"]\nbackend = \"awssm\"\nkey = \"dev/db\"\nfield = \"password\"\n\n[secrets.\"aws/flag\"]\nbackend = \"ssm\"\nkey = \"/dev/flag\"\n\n[backend.awssm.prod]\nprofile = \"prod\"\n\n[secrets.\"aws/prod\"]\nbackend = \"awssm.prod\"\nkey = \"prod/db\"\n")
 	code := execute(a, []string{"doctor"})
 	if code != 65 {
 		t.Fatalf("code = %d\n%s", code, out.String())
@@ -84,6 +87,8 @@ func TestDoctorAuthAndHook(t *testing.T) {
 	for _, want := range []string{
 		"hook missing guard hook not referenced",
 		"backend awssm region=ap-northeast-2 profile=dev",
+		"backend awssm.prod region=(default) profile=prod",
+		"aws/prod awssm.prod AUTH run `aws login --profile prod`:",
 		"aws/db awssm AUTH run `aws login --profile dev`:",
 		"aws/flag ssm AUTH run `aws login`:",
 		"x dotenv ok (len 17, masked)",

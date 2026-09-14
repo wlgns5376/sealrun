@@ -186,8 +186,8 @@ func TestInitAndAdd(t *testing.T) {
 	if !ok || s.Env != "DB_PASSWORD" || s.Backend != config.BackendDotenv || s.Key != "DB_PASSWORD" {
 		t.Errorf("mapping = %+v ok=%v", s, ok)
 	}
-	if cfg.Backends.Dotenv == nil || cfg.Backends.Dotenv.Path != config.DefaultDotenvPath {
-		t.Errorf("dotenv backend = %+v", cfg.Backends.Dotenv)
+	if got := cfg.Backends["dotenv"].Path; got != config.DefaultDotenvPath {
+		t.Errorf("dotenv backend = %+v", cfg.Backends["dotenv"])
 	}
 
 	out.Reset()
@@ -217,6 +217,9 @@ func TestInitAndAdd(t *testing.T) {
 	if code := execute(a, []string{"add", "df", "--backend", "dotenv", "--key", "K", "--field", "f"}); code != 64 {
 		t.Errorf("dotenv field add: code = %d", code)
 	}
+	if code := execute(a, []string{"add", "np", "--backend", "awssm.prod", "--key", "k"}); code != 64 {
+		t.Errorf("undefined named backend add: code = %d", code)
+	}
 	after, _ := os.ReadFile(config.ProjectFile)
 	if !bytes.Equal(before, after) {
 		t.Error("rejected add modified the file")
@@ -226,6 +229,96 @@ func TestInitAndAdd(t *testing.T) {
 	}
 	if code := execute(a, []string{"add", "x", "--key", "k"}); code != 64 {
 		t.Errorf("missing --backend: code = %d", code)
+	}
+}
+
+func TestInitDotenvFlag(t *testing.T) {
+	a, out, _ := fixture(t)
+	_ = os.Remove(config.ProjectFile)
+	if code := execute(a, []string{"init", "--dotenv", "secrets.env"}); code != 0 {
+		t.Fatalf("init: code = %d", code)
+	}
+	if !strings.Contains(out.String(), "4 dotenv mapping") {
+		t.Errorf("init output = %q", out.String())
+	}
+	if strings.Contains(out.String(), "testdata-secret") {
+		t.Error("init leaked a value")
+	}
+	cfg, err := config.Load(config.ProjectFile, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := cfg.Backends["dotenv.secrets"].Path; got != "secrets.env" {
+		t.Errorf("dotenv backend = %+v", cfg.Backends)
+	}
+	if s, ok := cfg.Get("db_password"); !ok || s.Key != "DB_PASSWORD" || s.Backend != "dotenv.secrets" {
+		t.Errorf("mapping = %+v ok=%v", s, ok)
+	}
+	data, _ := os.ReadFile(config.ProjectFile)
+	if strings.Contains(string(data), "testdata-secret") {
+		t.Error("config file contains a value")
+	}
+}
+
+func TestInitSeveralDotenvFiles(t *testing.T) {
+	a, out, errb := fixture(t)
+	_ = os.Remove(config.ProjectFile)
+	if err := os.MkdirAll("tests", 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join("tests", "secrets.env"), []byte("DB_PASSWORD=testdata-secret-tests-db\nAPI_TOKEN=testdata-secret-token\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if code := execute(a, []string{"init", "--dotenv", "secrets.env", "--dotenv", "tests/secrets.env"}); code != 0 {
+		t.Fatalf("init: code = %d\n%s", code, errb.String())
+	}
+	if !strings.Contains(out.String(), "6 dotenv mapping") {
+		t.Errorf("init output = %q", out.String())
+	}
+	cfg, err := config.Load(config.ProjectFile, "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	tests := []struct {
+		name, backend, key, env string
+	}{
+		{"x", "dotenv.secrets", "X", "X"},
+		{"secrets/db_password", "dotenv.secrets", "DB_PASSWORD", "SECRETS_DB_PASSWORD"},
+		{"tests/secrets/db_password", "dotenv.tests/secrets", "DB_PASSWORD", "TESTS_SECRETS_DB_PASSWORD"},
+		{"api_token", "dotenv.tests/secrets", "API_TOKEN", "API_TOKEN"},
+	}
+	for _, tc := range tests {
+		s, ok := cfg.Get(tc.name)
+		if !ok || s.Backend != tc.backend || s.Key != tc.key || s.Env != tc.env {
+			t.Errorf("%s: got %+v ok=%v", tc.name, s, ok)
+		}
+	}
+	if got := cfg.Backends["dotenv.tests/secrets"].Path; got != filepath.Join("tests", "secrets.env") {
+		t.Errorf("tests/secrets path = %q", got)
+	}
+
+	out.Reset()
+	code := execute(a, []string{"run", "--only", "tests/secrets/db_password", "--", "sh", "-c", "echo $TESTS_SECRETS_DB_PASSWORD"})
+	if code != 0 || out.String() != "[sealrun:tests/secrets/db_password]\n" {
+		t.Errorf("run: code = %d stdout = %q", code, out.String())
+	}
+}
+
+func TestDotenvBackendName(t *testing.T) {
+	tests := []struct{ in, want string }{
+		{".env", ""},
+		{"secrets.env", "secrets"},
+		{"tests/secrets.env", "tests/secrets"},
+		{".env.local", "local"},
+		{"config/.env", "config"},
+		{"./Prod.Secrets.env", "prod_secrets"},
+	}
+	for _, tc := range tests {
+		t.Run(tc.in, func(t *testing.T) {
+			if got := dotenvBackendName(tc.in); got != tc.want {
+				t.Errorf("got %q, want %q", got, tc.want)
+			}
+		})
 	}
 }
 

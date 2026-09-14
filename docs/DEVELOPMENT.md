@@ -13,7 +13,7 @@ How the code is organised, how to change it, and how to ship it. Rules that must
 | `cmd/sealrun/init.go` | `init`, `add` |
 | `cmd/sealrun/doctor.go` | `doctor` |
 | `cmd/sealrun/install.go` | `install-skill` |
-| `internal/config` | load and merge `.sealrun.toml` + `~/.config/sealrun/config.toml`, validation, `MinMaskableLen` |
+| `internal/config` | `FindProject()` (nearest `.sealrun.toml` upwards), load and merge it with `~/.config/sealrun/config.toml`, default and named backend instances (`Config.Backends` keyed by ID), validation, `MinMaskableLen` |
 | `internal/backend` | `Backend` interface, `ErrNotFound`, `ErrAuth` |
 | `internal/backend/awsutil` | shared AWS config loading, JSON `field` extraction, auth error classification |
 | `internal/backend/awssm` | Secrets Manager (`AWSCURRENT`) |
@@ -58,9 +58,9 @@ Tests use only the standard library. There is no Makefile; CI runs exactly the f
 ## Adding a backend
 
 1. Implement `backend.Backend` in `internal/backend/<name>`; reuse `awsutil` for AWS config, JSON `field` and `ErrAuth` classification, or return `backend.ErrNotFound` / `backend.ErrAuth` yourself.
-2. Register it in `backends()` in `cmd/sealrun/main.go`. Keep it lazy: build the client on first `Resolve`, not in `backends()`.
-3. Add the backend name to the validation in `internal/config` and the `[backend.<name>]` section it needs.
-4. Add a row to `doctor`'s backend table.
+2. Add a `case` for the kind in `backends()` in `cmd/sealrun/main.go`. Keep it lazy: build the client on first `Resolve`, not in `backends()`.
+3. In `internal/config`: add the kind to `settings` (its keys, which are also reserved as instance names), read them in `newBackend`, and accept the kind in `validate`. Named instances (`[backend.<kind>.<name>]`) then work without further code.
+4. Add a `case` to `printBackends` in `doctor`.
 5. Tests with a fake API, plus a "no credentials → 65" test if it is an authenticated backend.
 6. Document it in `README.md`, `README.ko.md` (configuration + comparison table) and `skills/sealrun/SKILL.md`.
 

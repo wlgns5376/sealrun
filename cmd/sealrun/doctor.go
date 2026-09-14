@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"os"
+	"sort"
 	"strings"
 	"text/tabwriter"
 	"time"
@@ -117,21 +118,27 @@ func authHint(profile string) string {
 // profileFor returns the AWS profile the secret's backend uses: the
 // configured awssm profile, else AWS_PROFILE, else empty (default chain).
 func profileFor(cfg *config.Config, s config.Secret) string {
-	if s.Backend == config.BackendAWSSM && cfg.Backends.AWSSM != nil && cfg.Backends.AWSSM.Profile != "" {
-		return cfg.Backends.AWSSM.Profile
+	if b := cfg.Backends[s.Backend]; b.Kind == config.BackendAWSSM && b.Profile != "" {
+		return b.Profile
 	}
 	return os.Getenv("AWS_PROFILE")
 }
 
 func printBackends(w *tabwriter.Writer, cfg *config.Config) {
-	if b := cfg.Backends.Dotenv; b != nil {
-		fmt.Fprintf(w, "backend\tdotenv\tpath=%s %s\n", b.Path, fileStatus(b.Path))
+	ids := make([]string, 0, len(cfg.Backends))
+	for id := range cfg.Backends {
+		ids = append(ids, id)
 	}
-	if b := cfg.Backends.AWSSM; b != nil {
-		fmt.Fprintf(w, "backend\tawssm\tregion=%s profile=%s\n", orDefault(b.Region), orDefault(b.Profile))
-	}
-	if b := cfg.Backends.SSM; b != nil {
-		fmt.Fprintf(w, "backend\tssm\tregion=%s\n", orDefault(b.Region))
+	sort.Strings(ids)
+	for _, id := range ids {
+		switch b := cfg.Backends[id]; b.Kind {
+		case config.BackendDotenv:
+			fmt.Fprintf(w, "backend\t%s\tpath=%s %s\n", id, b.Path, fileStatus(b.Path))
+		case config.BackendAWSSM:
+			fmt.Fprintf(w, "backend\t%s\tregion=%s profile=%s\n", id, orDefault(b.Region), orDefault(b.Profile))
+		case config.BackendSSM:
+			fmt.Fprintf(w, "backend\t%s\tregion=%s\n", id, orDefault(b.Region))
+		}
 	}
 }
 

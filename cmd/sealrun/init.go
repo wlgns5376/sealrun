@@ -4,7 +4,9 @@ import (
 	"errors"
 	"fmt"
 	"os"
+	"path"
 	"path/filepath"
+	"regexp"
 	"sort"
 	"strconv"
 	"strings"
@@ -16,18 +18,20 @@ import (
 	"github.com/wlgns5376/sealrun/internal/run"
 )
 
-const initTemplate = `version = 1
+const initBackends = `version = 1
 
 # [backend.awssm]
 # region = "ap-northeast-2"
 # profile = "login"
 
+# [backend.awssm.prod]         # named instance: backend = "awssm.prod"
+# profile = "prod"
+
 # [backend.ssm]
 # region = "ap-northeast-2"
+`
 
-[backend.dotenv]
-path = %s
-
+const initSecrets = `
 # [secrets."db/password"]
 # backend = "awssm"
 # key = "prod/user-api/db"
@@ -38,24 +42,55 @@ path = %s
 `
 
 func newInitCmd(a *app) *cobra.Command {
-	return &cobra.Command{
+	var dotenvFiles []string
+	cmd := &cobra.Command{
 		Use:   "init",
-		Short: "Create " + config.ProjectFile + " (keys of an existing dotenv file are mapped automatically)",
+		Short: "Create " + config.ProjectFile + " (keys of existing dotenv files are mapped automatically)",
 		Args:  cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, _ []string) error {
 			if _, err := os.Stat(a.projectPath); err == nil {
 				return &run.Error{Code: run.ExitConfig, Err: fmt.Errorf("%s already exists", a.projectPath)}
 			}
-			dotenvPath := filepath.Join(filepath.Dir(a.projectPath), config.DefaultDotenvPath)
-			var b strings.Builder
-			fmt.Fprintf(&b, initTemplate, tomlString(config.DefaultDotenvPath))
-
-			keys, err := dotenvKeys(dotenvPath)
-			if err != nil {
-				return &run.Error{Code: run.ExitConfig, Err: err}
+			type mapped struct {
+				id, prefix string
+				keys       []string
 			}
-			for _, k := range keys {
-				b.WriteString(secretSnippet(strings.ToLower(k), config.BackendDotenv, k, "", k, false))
+			var files []mapped
+			seen := map[string]int{} // lower-cased key → number of files holding it
+			var b strings.Builder
+			b.WriteString(initBackends)
+			for _, f := range dotenvFiles {
+				name := dotenvBackendName(f)
+				m := mapped{id: config.BackendDotenv, prefix: config.BackendDotenv}
+				table := "[backend.dotenv]"
+				if name != "" {
+					m.id, m.prefix = config.BackendDotenv+"."+name, name
+					table = "[backend.dotenv." + tomlString(name) + "]"
+				}
+				fmt.Fprintf(&b, "\n%s\npath = %s\n", table, tomlString(f))
+				keys, err := dotenvKeys(filepath.Join(filepath.Dir(a.projectPath), f))
+				if err != nil {
+					return &run.Error{Code: run.ExitConfig, Err: err}
+				}
+				m.keys = keys
+				files = append(files, m)
+				for _, k := range keys {
+					seen[strings.ToLower(k)]++
+				}
+			}
+			b.WriteString(initSecrets)
+			n := 0
+			for _, m := range files {
+				for _, k := range m.keys {
+					name, env := strings.ToLower(k), k
+					if seen[name] > 1 {
+						// The same key in several files: prefix the name with
+						// the backend and derive a distinct env var from it.
+						name, env = m.prefix+"/"+name, ""
+					}
+					b.WriteString(secretSnippet(name, m.id, k, "", env, false))
+					n++
+				}
 			}
 			if err := os.WriteFile(a.projectPath, []byte(b.String()), 0o644); err != nil {
 				return &run.Error{Code: run.ExitConfig, Err: err}
@@ -64,10 +99,37 @@ func newInitCmd(a *app) *cobra.Command {
 				_ = os.Remove(a.projectPath)
 				return &run.Error{Code: run.ExitConfig, Err: err}
 			}
-			fmt.Fprintf(a.stdout, "created %s (%d dotenv mapping(s))\n", a.projectPath, len(keys))
+			fmt.Fprintf(a.stdout, "created %s (%d dotenv mapping(s))\n", a.projectPath, n)
 			return nil
 		},
 	}
+	cmd.Flags().StringArrayVar(&dotenvFiles, "dotenv", []string{config.DefaultDotenvPath}, "dotenv file to declare as a backend and map keys from (repeatable)")
+	return cmd
+}
+
+var invalidNameChars = regexp.MustCompile(`[^a-z0-9_-]`)
+
+// dotenvBackendName derives a backend instance name from a dotenv path:
+// ".env" → "" (default instance), "secrets.env" → "secrets",
+// "tests/secrets.env" → "tests/secrets", ".env.local" → "local",
+// "config/.env" → "config".
+func dotenvBackendName(file string) string {
+	dir, base := path.Split(filepath.ToSlash(filepath.Clean(file)))
+	switch {
+	case base == ".env":
+		base = ""
+	case strings.HasPrefix(base, ".env."):
+		base = strings.TrimPrefix(base, ".env.")
+	default:
+		base = strings.TrimSuffix(base, ".env")
+	}
+	var segs []string
+	for _, s := range strings.Split(dir+base, "/") {
+		if s = invalidNameChars.ReplaceAllString(strings.ToLower(s), "_"); s != "" {
+			segs = append(segs, s)
+		}
+	}
+	return strings.Join(segs, "/")
 }
 
 // dotenvKeys returns the sorted keys of path, or nil when it is absent.
@@ -150,7 +212,7 @@ func newAddCmd(a *app) *cobra.Command {
 			return nil
 		},
 	}
-	cmd.Flags().StringVar(&backendName, "backend", "", "backend: awssm, ssm or dotenv")
+	cmd.Flags().StringVar(&backendName, "backend", "", "backend: awssm, ssm, dotenv or a named instance such as awssm.prod")
 	cmd.Flags().StringVar(&key, "key", "", "key in the backend")
 	cmd.Flags().StringVar(&field, "field", "", "JSON field inside the secret (awssm/ssm only)")
 	cmd.Flags().StringVar(&env, "env", "", "environment variable name (default: derived from name)")
