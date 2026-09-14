@@ -1,0 +1,28 @@
+# Changelog
+
+All notable changes to this project are documented here.
+The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and the project uses [Semantic Versioning](https://semver.org/).
+
+## [Unreleased]
+
+## [0.1.0] - unreleased
+
+First release.
+
+### Added
+
+- `run`: resolve secrets, inject as environment variables, exec the command directly (no shell), forward signals, map the child's exit status. `--only`, `--env-file` (`KEY=sealrun://name`), `--agent`, `--no-mask`.
+- Streaming masker for child stdout/stderr: raw value, standard base64 and URL-escaped forms are replaced with `[sealrun:<name>]`; longest pattern first, holds back `max(len)-1` bytes across writes.
+- Backends: AWS Secrets Manager (`AWSCURRENT`, optional JSON `field`), SSM Parameter Store (`WithDecryption`, optional JSON `field`), dotenv files.
+- `list`, `describe` (length and shape only, plus last use from the audit log), `init` (maps keys of an existing `.env`), `add`, `doctor`.
+- `get`: copy to clipboard, cleared after 30 s by a detached helper; `--stdout` is audited as exposed.
+- `approve = true`: macOS `osascript` dialog (Allow / Deny, default Deny, 60 s give-up); one dialog per `run`.
+- Audit log `~/.local/state/sealrun/audit.jsonl` (0600), never containing a value.
+- Exit codes 64 (config), 65 (AWS credentials missing or expired), 66 (approval denied / timed out / no GUI), 67 (value shorter than 8 chars without `mask = false`), 127 (command not found).
+- Claude Code guard hook `hooks/sealrun-guard.sh` (blocks `.env` reads, `secretsmanager get-secret-value`, `ssm --with-decryption`, bare `env`/`printenv`, `sealrun get`, `--no-mask`, `run` without `--agent`) with a case table in `hooks/test.sh`.
+- Agent skill `skills/sealrun/SKILL.md` and `install-skill`, which copies the skill and hook into `~/.claude` and `~/.codex`.
+- GoReleaser config for darwin arm64/amd64 and linux amd64, Homebrew cask in `wlgns5376/homebrew-tap`, release workflow on `v*` tags.
+- English and Korean README.
+
+[Unreleased]: https://github.com/wlgns5376/sealrun/compare/v0.1.0...HEAD
+[0.1.0]: https://github.com/wlgns5376/sealrun/releases/tag/v0.1.0
