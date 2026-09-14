@@ -38,6 +38,7 @@ The single progress record for sealrun. Read it before starting work; when an it
 
 ## Done
 
+- 2026-09-14 — Audit gaps found in a day of real use: `run` records the masked `command` (cut at 1024 bytes) and `exposed` for `--no-mask` / `mask = false`; `doctor` records `cwd`.
 - 2026-09-14 — Named backend instances (`[backend.<kind>.<name>]`), per-instance project/global merge, dotenv paths relative to the declaring file, upward search for `.sealrun.toml`; repeatable `init --dotenv`; skill creates a missing `.sealrun.toml` itself and must ask before weakening `approve` / `mask`.
 - 2026-09-14 — Claude Code plugin packaging (`.claude-plugin/`, `hooks/hooks.json`); `install-skill` notices an installed sealrun plugin.
 - 2026-09-14 — Korean README, CHANGELOG, `CLAUDE.md` + `AGENTS.md`, this roadmap and `docs/DEVELOPMENT.md`.

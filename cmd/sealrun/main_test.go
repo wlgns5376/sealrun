@@ -62,7 +62,7 @@ func TestRunMasks(t *testing.T) {
 	if strings.Contains(line, "testdata-secret-x") {
 		t.Fatal("audit line contains the secret value")
 	}
-	for _, want := range []string{`"cmd":"run"`, `"names":["x"]`, `"exec":"sh"`, `"exit":0`, `"agent":false`} {
+	for _, want := range []string{`"cmd":"run"`, `"names":["x"]`, `"exec":"sh"`, `"command":"sh -c echo $X"`, `"exposed":false`, `"exit":0`, `"agent":false`} {
 		if !strings.Contains(line, want) {
 			t.Errorf("audit line missing %s: %s", want, line)
 		}

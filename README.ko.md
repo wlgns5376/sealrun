@@ -165,9 +165,13 @@ Backend: `[backend.<종류>]` 는 기본 backend(`backend = "<종류>"`), `[back
 `~/.local/state/sealrun/audit.jsonl` (권한 0600), 한 줄에 이벤트 하나, 값은 절대 기록하지 않습니다.
 
 ```json
-{"ts":"2026-09-12T10:00:00+09:00","cmd":"run","names":["db/password"],"exec":"mysql","agent":true,"approved":null,"exposed":false,"exit":0,"cwd":"/Users/me/project"}
+{"ts":"2026-09-12T10:00:00+09:00","cmd":"run","names":["db/password"],"exec":"mysql","command":"mysql -e select 1","agent":true,"approved":null,"exposed":false,"exit":0,"cwd":"/Users/me/project"}
 {"ts":"2026-09-12T10:01:00+09:00","cmd":"get","names":["db/password"],"exposed":true,"agent":false}
 ```
+
+- `command`: 실행한 전체 명령줄. 가릴 수 있는 값은 모두 `[sealrun:<name>]` 으로 바꾸고 1024바이트에서 자릅니다. 비밀값을 다 가져오기 전에 실패하면 비어 있습니다.
+- `exposed`: `get --stdout`, 또는 출력이 가려지지 않은 비밀값이 하나라도 있던 `run` (`--no-mask` 나 `mask = false`).
+- `cwd` 는 `run`, `get`, `doctor` 에 기록됩니다.
 
 `describe` 는 이 파일을 읽어 "마지막 사용" 을 보여줍니다.
 

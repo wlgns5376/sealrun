@@ -165,9 +165,13 @@ Child stdout and stderr go through a pipe and are rewritten as a stream. For eve
 `~/.local/state/sealrun/audit.jsonl` (mode 0600), one event per line, never a value:
 
 ```json
-{"ts":"2026-09-12T10:00:00+09:00","cmd":"run","names":["db/password"],"exec":"mysql","agent":true,"approved":null,"exposed":false,"exit":0,"cwd":"/Users/me/project"}
+{"ts":"2026-09-12T10:00:00+09:00","cmd":"run","names":["db/password"],"exec":"mysql","command":"mysql -e select 1","agent":true,"approved":null,"exposed":false,"exit":0,"cwd":"/Users/me/project"}
 {"ts":"2026-09-12T10:01:00+09:00","cmd":"get","names":["db/password"],"exposed":true,"agent":false}
 ```
+
+- `command`: the full command line with every maskable value replaced by `[sealrun:<name>]`, cut at 1024 bytes. Empty when the run failed before all secrets resolved.
+- `exposed`: `get --stdout`, or a `run` whose output was not masked for at least one secret (`--no-mask` or `mask = false`).
+- `cwd` is recorded for `run`, `get` and `doctor`.
 
 `describe` reads it to show "last used".
 

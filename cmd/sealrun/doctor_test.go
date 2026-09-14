@@ -66,7 +66,7 @@ func TestDoctorDotenv(t *testing.T) {
 		t.Fatalf("output leaks a value:\n%s", got)
 	}
 	data, _ := os.ReadFile(a.auditPath)
-	if !strings.Contains(string(data), `"cmd":"doctor"`) {
+	if !strings.Contains(string(data), `"cmd":"doctor"`) || !strings.Contains(string(data), `"cwd":"`) {
 		t.Fatalf("audit missing doctor event: %s", data)
 	}
 }

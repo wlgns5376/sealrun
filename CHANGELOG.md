@@ -13,8 +13,11 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and 
 - Named backend instances: `[backend.<kind>.<name>]` used as `backend = "<kind>.<name>"`, for several dotenv files or AWS profiles in one configuration. Project and global files merge per instance.
 - `init --dotenv <file>` (repeatable): declare each file as a dotenv backend named after its path (`tests/secrets.env` → `dotenv.tests/secrets`) and map its keys; a key present in several files is prefixed with the backend name.
 - Skill: create `.sealrun.toml` with `sealrun init` when it is missing, treat any configured dotenv file as unreadable, and ask the user before dropping `approve = true` or adding `mask = false`.
+- Audit log: `run` events carry `command`, the command line with values masked and cut at 1024 bytes; `doctor` events carry `cwd`.
 
 ### Changed
+
+- Audit log: `run` records `exposed: true` when at least one secret's output was not masked (`--no-mask` or `mask = false`).
 
 - `.sealrun.toml` is looked up in the working directory and then its parents, so commands work from subdirectories.
 - A relative dotenv `path` is resolved against the directory of the configuration file that declares it, not the working directory.

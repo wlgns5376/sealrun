@@ -75,7 +75,8 @@ func (a *app) doctor(ctx context.Context) int {
 		fmt.Fprintf(w, "%s\t%s\t%s\n", s.Name, s.Backend, status)
 		worst = worstOf(worst, code)
 	}
-	a.audit(audit.Event{Cmd: "doctor", Names: names, Exit: worst})
+	cwd, _ := os.Getwd()
+	a.audit(audit.Event{Cmd: "doctor", Names: names, Exit: worst, CWD: cwd})
 	return worst
 }
 

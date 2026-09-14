@@ -18,6 +18,7 @@ type Event struct {
 	Cmd      string    `json:"cmd"`
 	Names    []string  `json:"names"`
 	Exec     string    `json:"exec,omitempty"`
+	Command  string    `json:"command,omitempty"`
 	Agent    bool      `json:"agent"`
 	Approved *bool     `json:"approved"`
 	Exposed  bool      `json:"exposed"`
