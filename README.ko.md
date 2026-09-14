@@ -203,7 +203,7 @@ go build ./... && go test -race ./... && bash hooks/test.sh
 goreleaser release --snapshot --clean      # 모든 타깃을 로컬 빌드하고 dist/ 에 cask 파일 생성
 ```
 
-릴리스는 `v*` 태그를 push 하면 됩니다. `.github/workflows/release.yml` 이 GoReleaser 를 실행하고 `wlgns5376/homebrew-tap` 의 cask 를 갱신합니다. 변경 이력은 [CHANGELOG.md](CHANGELOG.md) 에 있습니다.
+릴리스는 `v*` 태그를 push 하면 됩니다. `.github/workflows/release.yml` 이 GoReleaser 를 실행하고 `wlgns5376/homebrew-tap` 의 cask 를 갱신합니다. 변경 이력은 [CHANGELOG.md](CHANGELOG.md), 코드 구조·테스트 패턴·릴리스 절차는 [docs/DEVELOPMENT.md](docs/DEVELOPMENT.md) 에 있습니다.
 
 ## 라이선스
 

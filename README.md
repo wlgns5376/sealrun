@@ -203,7 +203,7 @@ go build ./... && go test -race ./... && bash hooks/test.sh
 goreleaser release --snapshot --clean      # local build of every target + cask file under dist/
 ```
 
-Releases are cut by pushing a `v*` tag; `.github/workflows/release.yml` runs GoReleaser and updates the cask in `wlgns5376/homebrew-tap`. See [CHANGELOG.md](CHANGELOG.md) for the release history.
+Releases are cut by pushing a `v*` tag; `.github/workflows/release.yml` runs GoReleaser and updates the cask in `wlgns5376/homebrew-tap`. See [CHANGELOG.md](CHANGELOG.md) for the release history and [docs/DEVELOPMENT.md](docs/DEVELOPMENT.md) for layout, testing patterns and the release procedure.
 
 ## License
 

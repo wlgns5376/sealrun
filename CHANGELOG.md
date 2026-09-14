@@ -5,6 +5,10 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and 
 
 ## [Unreleased]
 
+### Added
+
+- `CLAUDE.md` (agent instructions, `AGENTS.md` symlink for Codex), `docs/DEVELOPMENT.md`, `docs/ROADMAP.md`.
+
 ## [0.1.0] - unreleased
 
 First release.
