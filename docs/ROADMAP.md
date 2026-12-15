@@ -20,6 +20,7 @@ The single progress record for sealrun. Read it before starting work; when an it
 - [ ] Run `FuzzWriter` in CI on a weekly schedule with a short `-fuzztime`.
 - [ ] `doctor`: compare the hash of the installed `~/.claude/hooks/sealrun-guard.sh` with the embedded one and say "outdated, run install-skill" when they differ.
 - [ ] `doctor`: treat an installed sealrun plugin as "hook ok" (today it only looks for `sealrun-guard.sh` in `settings.json`, so plugin users see the hook as missing), and warn when both plugin and `install-skill` files are present.
+- [ ] `add --global`: `add` writes only to the project `.sealrun.toml`, so users of the global `config.toml` must edit it by hand, and with no project file the error says "run `sealrun init` first", which is wrong advice for them. Add a flag that targets `config.DefaultGlobalPath()` (create it if missing), and mention `--global` in the error. Update `SKILL.md` and both READMEs.
 - [ ] Plugin acceptance: `/plugin marketplace add wlgns5376/sealrun` + `/plugin install sealrun@sealrun` in a fresh session; the hook denies `cat .env`, the skill loads as `sealrun:sealrun`. Check whether it works while the repo is still private.
 
 ## Later — candidates, pick with the owner
@@ -29,15 +30,23 @@ The single progress record for sealrun. Read it before starting work; when an it
 - `SecretBinary` support in the Secrets Manager backend.
 - Expand a JSON secret into several env vars from one mapping (rejected for v1; revisit if mappings get long).
 - Guard hook coverage: `printenv NAME`, `python -c 'import os; os.environ'`, `node -e 'process.env'`, reads of dotenv paths referenced from `.sealrun.toml` that do not match `.env*`.
+- Guard hook for `Read` / `Grep` / `Glob`: today the matcher is `Bash` only, so the agent can open `.env*` with the file tools untouched. Add a second PreToolUse hook on `tool_input.file_path` / `path` / `pattern` (skip `.env.example`-style templates), with cases in `hooks/test.sh` and plugin `hooks.json`.
+- 1Password backend (`op` CLI); low priority, since `op run` already masks and authenticates on its own.
+- Guard hook: `discover` names other than `.env*`, `.seal`, `.secret`, `.secrets` are not protected from `cat`; read the names from `.sealrun.toml` or document a fixed list.
+- `doctor`: say which dotenv keys were skipped because they are not valid env names.
 - `profile` for the SSM backend (only `awssm` has one, so a named `ssm` instance can differ only by region).
 - `init` in a subdirectory of a project that already has `.sealrun.toml` refuses ("already exists") because of the upward search; decide whether nested project files should be allowed.
 - `sealrun audit` subcommand: filter the log by name / since / agent instead of `tail`ing JSONL.
+- `sealrun audit --scan-transcripts`: resolve every configured secret and search the agent transcript directories (`~/.claude/projects/**/*.jsonl`, Codex equivalents) for the raw, base64 and URL-escaped forms; report only names and file paths, never values. Turns the manual "grep the transcripts after a day of use" acceptance check into a repeatable command.
 - Codex parity: Codex has no PreToolUse hook, so today only the skill guides it; investigate whether a sandbox policy or MCP wrapper can enforce the same rules.
 - Windows build: no approval dialog and no clipboard clear yet.
 - Submit to homebrew-core once usage justifies it (removes the tap step).
 
 ## Done
 
+- 2026-12-14 — `.seal` is discovered by default (no `discover` setting, works without any configuration file by looking at parents only); `doctor` warns about auto-mapped dotenv files git does not ignore; guard hook covers `.seal`.
+- 2026-12-14 — Dotenv keys without mappings: keys of declared dotenv files are secrets automatically, `[backend.dotenv] discover` finds files by name in the project tree, `run` injects the nearest ones without walking; `init --discover`; guard hook covers `.secret` / `.secrets`.
+- 2026-12-14 — macOS Keychain backend (`[backend.keychain]`, read-only through `/usr/bin/security`, key = account) and guard hook rules for `security find-*-password -w/-g` / `dump-keychain -d`.
 - 2026-09-14 — Audit gaps found in a day of real use: `run` records the masked `command` (cut at 1024 bytes) and `exposed` for `--no-mask` / `mask = false`; `doctor` records `cwd`.
 - 2026-09-14 — Named backend instances (`[backend.<kind>.<name>]`), per-instance project/global merge, dotenv paths relative to the declaring file, upward search for `.sealrun.toml`; repeatable `init --dotenv`; skill creates a missing `.sealrun.toml` itself and must ask before weakening `approve` / `mask`.
 - 2026-09-14 — Claude Code plugin packaging (`.claude-plugin/`, `hooks/hooks.json`); `install-skill` notices an installed sealrun plugin.

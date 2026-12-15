@@ -5,10 +5,13 @@
 # agent. Structure is fine (sealrun list / describe), values are not.
 #
 #   1. output commands (cat, grep, sed, head, ...) on dotenv files
+#      (.env*, *.env, .seal, .secret, .secrets)
 #   2. aws secretsmanager get-secret-value / batch-get-secret-value
 #   3. aws ssm get-parameter(s|-by-path) ... --with-decryption
 #   4. env / printenv / export -p run on their own (dump the environment)
 #   5. sealrun get, sealrun run --no-mask, sealrun run without --agent
+#   6. security find-generic-password / find-internet-password with -w or
+#      -g, security dump-keychain -d (macOS Keychain values)
 #
 # stdin:  PreToolUse hook JSON; tool_input.command is inspected.
 # stdout: a permissionDecision=deny JSON when blocked, nothing otherwise.
@@ -30,7 +33,7 @@ hint='값이 필요하면 `sealrun run --agent --only <name> -- <cmd>` 로 주�
 
 # --- 1. dotenv file contents -------------------------------------------
 out_re='(^|[|&;()`]|[[:space:]])(cat|tac|nl|grep|egrep|fgrep|zgrep|sed|awk|gawk|nawk|head|tail|less|more|most|xxd|od|hexdump|strings|bat)([[:space:]]|$)'
-env_re='\.env($|[^[:alnum:]])'
+env_re='\.(env|seal|secrets?)($|[^[:alnum:]])'
 # Shared templates hold placeholders, not secrets: strip them before matching.
 stripped=$(printf '%s' "$cmd" | sed -E 's/\.env\.(example|sample|template|dist|defaults)[[:alnum:]_.-]*//g')
 if printf '%s' "$cmd" | grep -qE "$out_re" && printf '%s' "$stripped" | grep -qE "$env_re"; then
@@ -77,6 +80,17 @@ if printf '%s' "$cmd" | grep -qE '(^|[[:space:]])sealrun[[:space:]]+run([[:space
   if ! printf '%s' "$cmd" | grep -qE -- '(^|[[:space:]])--agent([[:space:]]|$)'; then
     deny "[sealrun] 에이전트의 sealrun run 은 --agent 가 필수입니다: sealrun run --agent --only <name> -- <cmd>"
   fi
+fi
+
+# --- 6. macOS Keychain values --------------------------------------------
+sec_re='(^|[[:space:]]|/)security[[:space:]]+'
+if printf '%s' "$cmd" | grep -qE "${sec_re}find-(generic|internet)-password([[:space:]]|\$)" \
+   && printf '%s' "$cmd" | grep -qE -- '(^|[[:space:]])-[a-zA-Z]*[wg][a-zA-Z]*([[:space:]]|$)'; then
+  deny "[sealrun] security find-generic-password -w/-g 는 키체인 값을 평문으로 출력하므로 차단했습니다. $hint"
+fi
+if printf '%s' "$cmd" | grep -qE "${sec_re}dump-keychain([[:space:]]|\$)" \
+   && printf '%s' "$cmd" | grep -qE -- '(^|[[:space:]])-[a-zA-Z]*d[a-zA-Z]*([[:space:]]|$)'; then
+  deny "[sealrun] security dump-keychain -d 는 키체인 값을 평문으로 출력하므로 차단했습니다. $hint"
 fi
 
 exit 0

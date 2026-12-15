@@ -18,6 +18,7 @@ import (
 	"github.com/wlgns5376/sealrun/internal/backend"
 	"github.com/wlgns5376/sealrun/internal/backend/awssm"
 	"github.com/wlgns5376/sealrun/internal/backend/dotenv"
+	"github.com/wlgns5376/sealrun/internal/backend/keychain"
 	"github.com/wlgns5376/sealrun/internal/backend/ssm"
 	"github.com/wlgns5376/sealrun/internal/clip"
 	"github.com/wlgns5376/sealrun/internal/config"
@@ -50,6 +51,8 @@ func newApp() *app {
 		clipClearAfter: clip.ClearAfter,
 		copy:           clip.Copy,
 		scheduleClear:  clip.ScheduleClear,
+		security:       keychain.Security,
+		gitIgnored:     gitIgnored,
 		stdin:          os.Stdin,
 		stdout:         os.Stdout,
 		stderr:         os.Stderr,
@@ -95,15 +98,34 @@ type app struct {
 	clipClearAfter time.Duration
 	copy           func(ctx context.Context, value string) error
 	scheduleClear  func(value string, after time.Duration) error
-	stdin          io.Reader
-	stdout         io.Writer
-	stderr         io.Writer
+	// security runs the macOS `security` tool for the keychain backend.
+	security keychain.Runner
+	// gitIgnored reports whether git ignores a dotenv file; ok is false
+	// outside a repository. nil skips doctor's check.
+	gitIgnored func(ctx context.Context, path string) (ignored, ok bool)
+	stdin      io.Reader
+	stdout     io.Writer
+	stderr     io.Writer
 }
 
 func (a *app) loadConfig() (*config.Config, error) {
-	cfg, err := config.Load(a.projectPath, a.globalPath)
+	cfg, err := a.load()
 	if err != nil {
 		return nil, &run.Error{Code: run.ExitConfig, Err: err}
+	}
+	return cfg, nil
+}
+
+// load reads the configuration files. Without any file, .seal files in
+// the working directory or its parents are enough to go on.
+func (a *app) load() (*config.Config, error) {
+	cfg, err := config.Load(a.projectPath, a.globalPath)
+	if !errors.Is(err, config.ErrNotFound) {
+		return cfg, err
+	}
+	cfg = config.Default()
+	if found, ferr := cfg.All(cwd()); ferr != nil || len(found) == 0 {
+		return nil, err
 	}
 	return cfg, nil
 }
@@ -120,9 +142,29 @@ func (a *app) backends(cfg *config.Config) map[string]backend.Backend {
 			out[id] = awssm.New(b.Region, b.Profile)
 		case config.BackendSSM:
 			out[id] = ssm.New(b.Region)
+		case config.BackendKeychain:
+			out[id] = keychain.NewWithRunner(b.Service, a.security)
 		}
 	}
 	return out
+}
+
+// cwd is the directory auto-mapped dotenv files are looked up from.
+func cwd() string {
+	wd, _ := os.Getwd()
+	return wd
+}
+
+// find looks up one secret by name, explicit or auto-mapped.
+func find(cfg *config.Config, name string) (config.Secret, error) {
+	s, ok, err := cfg.Find(name, cwd())
+	if err != nil {
+		return s, &run.Error{Code: run.ExitConfig, Err: err}
+	}
+	if !ok {
+		return s, &run.Error{Code: run.ExitConfig, Err: fmt.Errorf("unknown secret %q", name)}
+	}
+	return s, nil
 }
 
 func homeDir() string {

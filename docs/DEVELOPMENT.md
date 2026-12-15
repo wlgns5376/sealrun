@@ -13,12 +13,13 @@ How the code is organised, how to change it, and how to ship it. Rules that must
 | `cmd/sealrun/init.go` | `init`, `add` |
 | `cmd/sealrun/doctor.go` | `doctor` |
 | `cmd/sealrun/install.go` | `install-skill` |
-| `internal/config` | `FindProject()` (nearest `.sealrun.toml` upwards), load and merge it with `~/.config/sealrun/config.toml`, default and named backend instances (`Config.Backends` keyed by ID), validation, `MinMaskableLen` |
+| `internal/config` | `FindProject()` (nearest `.sealrun.toml` upwards), load and merge it with `~/.config/sealrun/config.toml`, default and named backend instances (`Config.Backends` keyed by ID), validation, `MinMaskableLen`; `auto.go`: auto-mapped dotenv keys, `.seal` as the default discovered name (`All` walks the tree, `Defaults` and `Find` avoid it; without a project file only parents are looked at) |
 | `internal/backend` | `Backend` interface, `ErrNotFound`, `ErrAuth` |
 | `internal/backend/awsutil` | shared AWS config loading, JSON `field` extraction, auth error classification |
 | `internal/backend/awssm` | Secrets Manager (`AWSCURRENT`) |
 | `internal/backend/ssm` | Parameter Store (`WithDecryption`) |
 | `internal/backend/dotenv` | `KEY=VALUE` files (export prefix, quoting, escapes) |
+| `internal/backend/keychain` | macOS Keychain generic passwords through `/usr/bin/security` (`Runner` is the injection point) |
 | `internal/mask` | streaming masker: raw / base64 / URL-escaped patterns, hold-back writer, fuzz target |
 | `internal/run` | resolve → inject → exec → mask, signal forwarding, exit code constants |
 | `internal/approve` | macOS `osascript` dialog |

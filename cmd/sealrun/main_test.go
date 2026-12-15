@@ -105,6 +105,20 @@ func TestRunWithoutConfig(t *testing.T) {
 	}
 }
 
+func TestSealFileWithoutConfig(t *testing.T) {
+	a, out, _ := fixture(t)
+	_ = os.Remove(config.ProjectFile)
+	if err := os.WriteFile(".seal", []byte("SEAL_TOKEN=testdata-secret-seal\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if code := execute(a, []string{"run", "--", "sh", "-c", "echo $SEAL_TOKEN"}); code != 0 {
+		t.Fatalf("code = %d", code)
+	}
+	if got := out.String(); got != "[sealrun:seal_token]\n" {
+		t.Fatalf("stdout = %q", got)
+	}
+}
+
 func TestList(t *testing.T) {
 	a, out, _ := fixture(t)
 	if code := execute(a, []string{"list"}); code != 0 {
@@ -170,24 +184,19 @@ func TestInitAndAdd(t *testing.T) {
 		t.Fatalf("init over existing file: code = %d", code)
 	}
 	_ = os.Remove(config.ProjectFile)
-	_ = os.Rename("secrets.env", config.DefaultDotenvPath)
 
 	if code := execute(a, []string{"init"}); code != 0 {
 		t.Fatalf("init: code = %d", code)
 	}
-	if !strings.Contains(out.String(), "4 dotenv mapping") {
+	if !strings.Contains(out.String(), "0 secret(s)") {
 		t.Errorf("init output = %q", out.String())
 	}
 	cfg, err := config.Load(config.ProjectFile, "")
 	if err != nil {
 		t.Fatal(err)
 	}
-	s, ok := cfg.Get("db_password")
-	if !ok || s.Env != "DB_PASSWORD" || s.Backend != config.BackendDotenv || s.Key != "DB_PASSWORD" {
-		t.Errorf("mapping = %+v ok=%v", s, ok)
-	}
-	if got := cfg.Backends["dotenv"].Path; got != config.DefaultDotenvPath {
-		t.Errorf("dotenv backend = %+v", cfg.Backends["dotenv"])
+	if len(cfg.Backends) != 0 || len(cfg.Secrets()) != 0 {
+		t.Errorf("plain init declared something: %+v %+v", cfg.Backends, cfg.Secrets())
 	}
 
 	out.Reset()
@@ -199,12 +208,9 @@ func TestInitAndAdd(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	s, ok = cfg.Get("db/migrate")
+	s, ok := cfg.Get("db/migrate")
 	if !ok || s.Env != "FLYWAY_PASSWORD" || s.Field != "password" || !s.Approve {
 		t.Errorf("added = %+v ok=%v", s, ok)
-	}
-	if _, ok := cfg.Get("db_password"); !ok {
-		t.Error("existing mappings were lost")
 	}
 
 	if code := execute(a, []string{"add", "db/migrate", "--backend", "awssm", "--key", "k"}); code != 64 {
@@ -233,16 +239,26 @@ func TestInitAndAdd(t *testing.T) {
 }
 
 func TestInitDotenvFlag(t *testing.T) {
-	a, out, _ := fixture(t)
+	a, out, errb := fixture(t)
 	_ = os.Remove(config.ProjectFile)
-	if code := execute(a, []string{"init", "--dotenv", "secrets.env"}); code != 0 {
-		t.Fatalf("init: code = %d", code)
+	if err := os.MkdirAll("tests", 0o700); err != nil {
+		t.Fatal(err)
 	}
-	if !strings.Contains(out.String(), "4 dotenv mapping") {
+	if err := os.WriteFile(filepath.Join("tests", "secrets.env"), []byte("DB_PASSWORD=testdata-secret-tests-db\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if code := execute(a, []string{"init", "--dotenv", "secrets.env", "--dotenv", "tests/secrets.env"}); code != 0 {
+		t.Fatalf("init: code = %d\n%s", code, errb.String())
+	}
+	if !strings.Contains(out.String(), "5 secret(s)") {
 		t.Errorf("init output = %q", out.String())
 	}
-	if strings.Contains(out.String(), "testdata-secret") {
+	data, _ := os.ReadFile(config.ProjectFile)
+	if strings.Contains(out.String(), "testdata-secret") || strings.Contains(string(data), "testdata-secret") {
 		t.Error("init leaked a value")
+	}
+	if strings.Contains(string(data), "\n[secrets.") {
+		t.Errorf("init wrote a mapping:\n%s", data)
 	}
 	cfg, err := config.Load(config.ProjectFile, "")
 	if err != nil {
@@ -251,56 +267,98 @@ func TestInitDotenvFlag(t *testing.T) {
 	if got := cfg.Backends["dotenv.secrets"].Path; got != "secrets.env" {
 		t.Errorf("dotenv backend = %+v", cfg.Backends)
 	}
-	if s, ok := cfg.Get("db_password"); !ok || s.Key != "DB_PASSWORD" || s.Backend != "dotenv.secrets" {
-		t.Errorf("mapping = %+v ok=%v", s, ok)
-	}
-	data, _ := os.ReadFile(config.ProjectFile)
-	if strings.Contains(string(data), "testdata-secret") {
-		t.Error("config file contains a value")
-	}
-}
-
-func TestInitSeveralDotenvFiles(t *testing.T) {
-	a, out, errb := fixture(t)
-	_ = os.Remove(config.ProjectFile)
-	if err := os.MkdirAll("tests", 0o700); err != nil {
-		t.Fatal(err)
-	}
-	if err := os.WriteFile(filepath.Join("tests", "secrets.env"), []byte("DB_PASSWORD=testdata-secret-tests-db\nAPI_TOKEN=testdata-secret-token\n"), 0o600); err != nil {
-		t.Fatal(err)
-	}
-	if code := execute(a, []string{"init", "--dotenv", "secrets.env", "--dotenv", "tests/secrets.env"}); code != 0 {
-		t.Fatalf("init: code = %d\n%s", code, errb.String())
-	}
-	if !strings.Contains(out.String(), "6 dotenv mapping") {
-		t.Errorf("init output = %q", out.String())
-	}
-	cfg, err := config.Load(config.ProjectFile, "")
-	if err != nil {
-		t.Fatal(err)
-	}
-	tests := []struct {
-		name, backend, key, env string
-	}{
-		{"x", "dotenv.secrets", "X", "X"},
-		{"secrets/db_password", "dotenv.secrets", "DB_PASSWORD", "SECRETS_DB_PASSWORD"},
-		{"tests/secrets/db_password", "dotenv.tests/secrets", "DB_PASSWORD", "TESTS_SECRETS_DB_PASSWORD"},
-		{"api_token", "dotenv.tests/secrets", "API_TOKEN", "API_TOKEN"},
-	}
-	for _, tc := range tests {
-		s, ok := cfg.Get(tc.name)
-		if !ok || s.Backend != tc.backend || s.Key != tc.key || s.Env != tc.env {
-			t.Errorf("%s: got %+v ok=%v", tc.name, s, ok)
-		}
-	}
 	if got := cfg.Backends["dotenv.tests/secrets"].Path; got != filepath.Join("tests", "secrets.env") {
 		t.Errorf("tests/secrets path = %q", got)
 	}
 
+	// Keys are usable without a mapping; the env var is the key itself.
 	out.Reset()
-	code := execute(a, []string{"run", "--only", "tests/secrets/db_password", "--", "sh", "-c", "echo $TESTS_SECRETS_DB_PASSWORD"})
+	code := execute(a, []string{"run", "--only", "tests/secrets/db_password", "--", "sh", "-c", "echo $DB_PASSWORD"})
 	if code != 0 || out.String() != "[sealrun:tests/secrets/db_password]\n" {
 		t.Errorf("run: code = %d stdout = %q", code, out.String())
+	}
+	// Both declared files provide DB_PASSWORD: a run without --only cannot choose.
+	errb.Reset()
+	if code := execute(a, []string{"run", "--", "true"}); code != 64 || !strings.Contains(errb.String(), `env "DB_PASSWORD" is provided by both`) {
+		t.Errorf("ambiguous env: code = %d stderr = %q", code, errb.String())
+	}
+}
+
+func TestDiscover(t *testing.T) {
+	a, out, errb := fixture(t)
+	_ = os.Remove(config.ProjectFile)
+	wd, _ := os.Getwd()
+	a.projectPath = filepath.Join(wd, config.ProjectFile)
+	for file, content := range map[string]string{
+		".secret":                "API_TOKEN=testdata-secret-root\n",
+		"apps/a/.secret":         "API_TOKEN=testdata-secret-a\nONLY_A=testdata-secret-only-a\n",
+		"apps/b/.secret":         "API_TOKEN=testdata-secret-b\n",
+		"node_modules/x/.secret": "IGNORED=testdata-secret-ignored\n",
+		"apps/a/.env":            "PORT=3000\n",
+	} {
+		if err := os.MkdirAll(filepath.Dir(file), 0o700); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(file, []byte(content), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if code := execute(a, []string{"init", "--discover", ".secret"}); code != 0 {
+		t.Fatalf("init: code = %d\n%s", code, errb.String())
+	}
+	if !strings.Contains(out.String(), "4 secret(s)") {
+		t.Errorf("init output = %q", out.String())
+	}
+
+	out.Reset()
+	if code := execute(a, []string{"list"}); code != 0 {
+		t.Fatalf("list: code = %d\n%s", code, errb.String())
+	}
+	got := squash(out.String())
+	for _, want := range []string{
+		"api_token dotenv:.secret API_TOKEN no yes auto",
+		"apps/a/api_token dotenv:apps/a/.secret API_TOKEN no yes auto",
+		"apps/a/only_a dotenv:apps/a/.secret ONLY_A",
+		"apps/b/api_token dotenv:apps/b/.secret API_TOKEN",
+	} {
+		if !strings.Contains(got, want) {
+			t.Errorf("list missing %q:\n%s", want, got)
+		}
+	}
+	if strings.Contains(got, "ignored") || strings.Contains(got, "port") || strings.Contains(got, "testdata-secret") {
+		t.Errorf("list shows too much:\n%s", got)
+	}
+
+	const echo = "echo $API_TOKEN $ONLY_A $PORT"
+	tests := []struct {
+		name string
+		dir  string
+		args []string
+		code int
+		want string
+	}{
+		{"root injects its own file only", ".", []string{"run", "--", "sh", "-c", echo}, 0, "[sealrun:api_token]\n"},
+		{"nearest file wins", "apps/a", []string{"run", "--", "sh", "-c", echo}, 0, "[sealrun:apps/a/api_token] [sealrun:apps/a/only_a]\n"},
+		{"other directory by name", "apps/a", []string{"run", "--only", "apps/b/api_token", "--", "sh", "-c", echo}, 0, "[sealrun:apps/b/api_token]\n"},
+		{"same env twice", ".", []string{"run", "--only", "api_token,apps/b/api_token", "--", "true"}, 64, ""},
+		{"describe", "apps/b", []string{"describe", "apps/a/only_a"}, 0, ""},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			if err := os.Chdir(filepath.Join(wd, tc.dir)); err != nil {
+				t.Fatal(err)
+			}
+			out.Reset()
+			if code := execute(a, tc.args); code != tc.code {
+				t.Fatalf("code = %d\n%s", code, errb.String())
+			}
+			if tc.want != "" && out.String() != tc.want {
+				t.Errorf("stdout = %q, want %q", out.String(), tc.want)
+			}
+			if strings.Contains(out.String()+errb.String(), "testdata-secret") {
+				t.Error("a value leaked")
+			}
+		})
 	}
 }
 

@@ -141,6 +141,9 @@ profile = "prod"
 [backend.dotenv."tests/secrets"]
 path = "tests/secrets.env"
 
+[backend.keychain.work]
+service = "work-app"
+
 [secrets."db/password"]
 backend = "awssm.prod"
 key = "prod/db"
@@ -152,6 +155,10 @@ key = "TOKEN"
 [secrets."flag"]
 backend = "ssm"
 key = "/flag"
+
+[secrets."kc/token"]
+backend = "keychain"
+key = "token"
 `)
 	glob := write(t, globDir, "config.toml", `
 version = 1
@@ -184,7 +191,9 @@ key = "LOCAL"
 		{"dotenv.shared", Backend{Kind: "dotenv", Name: "shared", Path: filepath.Join(globDir, "shared.env")}},
 		// Undeclared defaults: ssm used by a project secret, dotenv by a
 		// global one (so its .env sits next to the global file).
+		{"keychain.work", Backend{Kind: "keychain", Name: "work", Service: "work-app"}},
 		{"ssm", Backend{Kind: "ssm"}},
+		{"keychain", Backend{Kind: "keychain"}},
 		{"dotenv", Backend{Kind: "dotenv", Path: filepath.Join(globDir, DefaultDotenvPath)}},
 	}
 	for _, tc := range tests {
@@ -224,6 +233,16 @@ path="x"`, "invalid backend name"},
 		{"non-string setting", `version=1
 [backend.ssm.x]
 region=1`, "[backend.ssm.x] region: want a string"},
+		{"discover not a list", `version=1
+[backend.dotenv]
+discover=".secret"`, "discover: want a list of file names"},
+		{"discover with a path", `version=1
+[backend.dotenv]
+discover=["apps/.secret"]`, "is not a file name"},
+		{"discover on a named instance", `version=1
+[backend.dotenv.x]
+path="x.env"
+discover=[".secret"]`, "discover belongs in [backend.dotenv]"},
 		{"unknown kind in secret", `version=1
 [secrets.a]
 backend="vault.x"
@@ -320,6 +339,11 @@ backend="dotenv"`, "key is required"},
 backend="dotenv"
 key="A"
 field="x"`, "not supported by the dotenv backend"},
+		{"keychain field", `version=1
+[secrets.a]
+backend="keychain"
+key="A"
+field="x"`, "not supported by the keychain backend"},
 		{"bad env", `version=1
 [secrets.a]
 backend="dotenv"

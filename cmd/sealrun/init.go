@@ -1,19 +1,16 @@
 package main
 
 import (
-	"errors"
 	"fmt"
 	"os"
 	"path"
 	"path/filepath"
 	"regexp"
-	"sort"
 	"strconv"
 	"strings"
 
 	"github.com/spf13/cobra"
 
-	"github.com/wlgns5376/sealrun/internal/backend/dotenv"
 	"github.com/wlgns5376/sealrun/internal/config"
 	"github.com/wlgns5376/sealrun/internal/run"
 )
@@ -29,10 +26,20 @@ const initBackends = `version = 1
 
 # [backend.ssm]
 # region = "ap-northeast-2"
+
+# [backend.keychain]           # macOS Keychain; key = account name
+# service = "sealrun"
+
+# Every key of a file named .seal, in any project directory, is a secret;
+# no [secrets] entry is needed. Keep only secrets in these files and keep
+# them out of git.
+# [backend.dotenv]
+# path = ".env"                # one more file, wherever it is
+# discover = [".secret"]       # look for this name instead of .seal
 `
 
 const initSecrets = `
-# [secrets."db/password"]
+# [secrets."db/password"]      # explicit mapping: other backends, approve, mask, rename
 # backend = "awssm"
 # key = "prod/user-api/db"
 # field = "password"
@@ -42,68 +49,56 @@ const initSecrets = `
 `
 
 func newInitCmd(a *app) *cobra.Command {
-	var dotenvFiles []string
+	var dotenvFiles, discover []string
 	cmd := &cobra.Command{
 		Use:   "init",
-		Short: "Create " + config.ProjectFile + " (keys of existing dotenv files are mapped automatically)",
+		Short: "Create " + config.ProjectFile + " (keys of the dotenv files it names need no mapping)",
 		Args:  cobra.NoArgs,
 		RunE: func(cmd *cobra.Command, _ []string) error {
 			if _, err := os.Stat(a.projectPath); err == nil {
 				return &run.Error{Code: run.ExitConfig, Err: fmt.Errorf("%s already exists", a.projectPath)}
 			}
-			type mapped struct {
-				id, prefix string
-				keys       []string
+			// [backend.dotenv] holds both the default file and discover.
+			var def, named strings.Builder
+			for _, f := range dotenvFiles {
+				if name := dotenvBackendName(f); name != "" {
+					fmt.Fprintf(&named, "\n[backend.dotenv.%s]\npath = %s\n", tomlString(name), tomlString(f))
+				} else {
+					fmt.Fprintf(&def, "path = %s\n", tomlString(f))
+				}
 			}
-			var files []mapped
-			seen := map[string]int{} // lower-cased key → number of files holding it
+			if len(discover) > 0 {
+				quoted := make([]string, len(discover))
+				for i, n := range discover {
+					quoted[i] = tomlString(n)
+				}
+				fmt.Fprintf(&def, "discover = [%s]\n", strings.Join(quoted, ", "))
+			}
 			var b strings.Builder
 			b.WriteString(initBackends)
-			for _, f := range dotenvFiles {
-				name := dotenvBackendName(f)
-				m := mapped{id: config.BackendDotenv, prefix: config.BackendDotenv}
-				table := "[backend.dotenv]"
-				if name != "" {
-					m.id, m.prefix = config.BackendDotenv+"."+name, name
-					table = "[backend.dotenv." + tomlString(name) + "]"
-				}
-				fmt.Fprintf(&b, "\n%s\npath = %s\n", table, tomlString(f))
-				keys, err := dotenvKeys(filepath.Join(filepath.Dir(a.projectPath), f))
-				if err != nil {
-					return &run.Error{Code: run.ExitConfig, Err: err}
-				}
-				m.keys = keys
-				files = append(files, m)
-				for _, k := range keys {
-					seen[strings.ToLower(k)]++
-				}
+			if def.Len() > 0 {
+				b.WriteString("\n[backend.dotenv]\n" + def.String())
 			}
+			b.WriteString(named.String())
 			b.WriteString(initSecrets)
-			n := 0
-			for _, m := range files {
-				for _, k := range m.keys {
-					name, env := strings.ToLower(k), k
-					if seen[name] > 1 {
-						// The same key in several files: prefix the name with
-						// the backend and derive a distinct env var from it.
-						name, env = m.prefix+"/"+name, ""
-					}
-					b.WriteString(secretSnippet(name, m.id, k, "", env, false))
-					n++
-				}
-			}
 			if err := os.WriteFile(a.projectPath, []byte(b.String()), 0o644); err != nil {
 				return &run.Error{Code: run.ExitConfig, Err: err}
 			}
-			if _, err := config.Load(a.projectPath, ""); err != nil {
+			cfg, err := config.Load(a.projectPath, "")
+			var secrets []config.Secret
+			if err == nil {
+				secrets, err = cfg.All(cwd())
+			}
+			if err != nil {
 				_ = os.Remove(a.projectPath)
 				return &run.Error{Code: run.ExitConfig, Err: err}
 			}
-			fmt.Fprintf(a.stdout, "created %s (%d dotenv mapping(s))\n", a.projectPath, n)
+			fmt.Fprintf(a.stdout, "created %s (%d secret(s) found in dotenv files)\n", a.projectPath, len(secrets))
 			return nil
 		},
 	}
-	cmd.Flags().StringArrayVar(&dotenvFiles, "dotenv", []string{config.DefaultDotenvPath}, "dotenv file to declare as a backend and map keys from (repeatable)")
+	cmd.Flags().StringArrayVar(&dotenvFiles, "dotenv", nil, "dotenv file whose keys become secrets (repeatable)")
+	cmd.Flags().StringArrayVar(&discover, "discover", nil, "dotenv file name to look for in every project directory instead of .seal (repeatable)")
 	return cmd
 }
 
@@ -130,28 +125,6 @@ func dotenvBackendName(file string) string {
 		}
 	}
 	return strings.Join(segs, "/")
-}
-
-// dotenvKeys returns the sorted keys of path, or nil when it is absent.
-func dotenvKeys(path string) ([]string, error) {
-	f, err := os.Open(path)
-	if errors.Is(err, os.ErrNotExist) {
-		return nil, nil
-	}
-	if err != nil {
-		return nil, err
-	}
-	defer f.Close()
-	vars, err := dotenv.Parse(f)
-	if err != nil {
-		return nil, fmt.Errorf("%s: %w", path, err)
-	}
-	keys := make([]string, 0, len(vars))
-	for k := range vars {
-		keys = append(keys, k)
-	}
-	sort.Strings(keys)
-	return keys, nil
 }
 
 func tomlString(s string) string { return strconv.Quote(s) }
@@ -212,7 +185,7 @@ func newAddCmd(a *app) *cobra.Command {
 			return nil
 		},
 	}
-	cmd.Flags().StringVar(&backendName, "backend", "", "backend: awssm, ssm, dotenv or a named instance such as awssm.prod")
+	cmd.Flags().StringVar(&backendName, "backend", "", "backend: awssm, ssm, dotenv, keychain or a named instance such as awssm.prod")
 	cmd.Flags().StringVar(&key, "key", "", "key in the backend")
 	cmd.Flags().StringVar(&field, "field", "", "JSON field inside the secret (awssm/ssm only)")
 	cmd.Flags().StringVar(&env, "env", "", "environment variable name (default: derived from name)")

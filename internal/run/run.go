@@ -65,9 +65,12 @@ type Options struct {
 	Approve func(names []string, agent bool) (bool, error)
 	Args    []string
 	Env     []string // base environment; nil means os.Environ()
-	Stdin   io.Reader
-	Stdout  io.Writer
-	Stderr  io.Writer
+	// Dir is the directory auto-mapped dotenv files are looked up from;
+	// empty means the working directory.
+	Dir    string
+	Stdin  io.Reader
+	Stdout io.Writer
+	Stderr io.Writer
 }
 
 // MaxCommandLen caps Result.Command so an audit line stays far below the
@@ -195,17 +198,33 @@ func commandLine(args []string, m *mask.Masker) string {
 // selectItems picks the secrets to inject and the env names they go to.
 func selectItems(opts Options) ([]resolved, error) {
 	cfg := opts.Config
+	dir := opts.Dir
+	if dir == "" {
+		dir, _ = os.Getwd()
+	}
 	var items []resolved
 	if len(opts.Only) == 0 {
-		for _, s := range cfg.Secrets() {
+		secrets, err := cfg.Defaults(dir)
+		if err != nil {
+			return nil, fail(ExitConfig, "%w", err)
+		}
+		for _, s := range secrets {
 			items = append(items, resolved{secret: s, env: s.Env})
 		}
 	} else {
+		byEnv := map[string]string{}
 		for _, name := range opts.Only {
-			s, ok := cfg.Get(name)
+			s, ok, err := cfg.Find(name, dir)
+			if err != nil {
+				return nil, fail(ExitConfig, "%w", err)
+			}
 			if !ok {
 				return nil, fail(ExitConfig, "unknown secret %q", name)
 			}
+			if other, dup := byEnv[s.Env]; dup && other != s.Name {
+				return nil, fail(ExitConfig, "env %q is used by both %q and %q", s.Env, other, s.Name)
+			}
+			byEnv[s.Env] = s.Name
 			items = append(items, resolved{secret: s, env: s.Env})
 		}
 	}
@@ -233,7 +252,10 @@ func selectItems(opts Options) ([]resolved, error) {
 			continue
 		}
 		name := strings.TrimPrefix(v, RefScheme)
-		s, ok := cfg.Get(name)
+		s, ok, err := cfg.Find(name, dir)
+		if err != nil {
+			return nil, fail(ExitConfig, "%w", err)
+		}
 		if !ok {
 			return nil, fail(ExitConfig, "%s: %s: unknown secret %q", opts.EnvFile, k, name)
 		}
@@ -253,7 +275,7 @@ func resolveAll(ctx context.Context, opts Options, items []resolved) error {
 			items[i].value = v
 			continue
 		}
-		b, ok := opts.Backends[s.Backend]
+		b, ok := BackendFor(opts.Backends, s)
 		if !ok || b == nil {
 			return fail(ExitConfig, "secret %q: backend %q is not available", s.Name, s.Backend)
 		}
@@ -268,6 +290,16 @@ func resolveAll(ctx context.Context, opts Options, items []resolved) error {
 		items[i].value = v
 	}
 	return nil
+}
+
+// BackendFor returns the backend that resolves s: the dotenv file an
+// auto-mapped secret was found in, otherwise its configured backend.
+func BackendFor(backends map[string]backend.Backend, s config.Secret) (backend.Backend, bool) {
+	if s.File != "" {
+		return dotenv.New(s.File), true
+	}
+	b, ok := backends[s.Backend]
+	return b, ok
 }
 
 // execute starts the child, forwards SIGINT/SIGTERM to it and maps its

@@ -1,6 +1,6 @@
 # sealrun — agent instructions
 
-sealrun runs a command with secrets injected as environment variables and masks the values in the child's output, so the caller (a person or a coding agent) never sees them. It is **not a vault**: it reads AWS Secrets Manager, SSM Parameter Store and dotenv files that already exist. See `README.md` for behaviour, `docs/DEVELOPMENT.md` for how the code is organised, `docs/ROADMAP.md` for what is left to do.
+sealrun runs a command with secrets injected as environment variables and masks the values in the child's output, so the caller (a person or a coding agent) never sees them. It is **not a vault**: it reads AWS Secrets Manager, SSM Parameter Store, the macOS Keychain and dotenv files that already exist. See `README.md` for behaviour, `docs/DEVELOPMENT.md` for how the code is organised, `docs/ROADMAP.md` for what is left to do.
 
 ## Commands
 
@@ -18,7 +18,8 @@ Go 1.24. Tests use only the standard library `testing` package. `hooks/test.sh` 
 - Exit codes are the constants in `internal/run/run.go` (64 config, 65 AWS auth, 66 approval, 67 unmaskable, 127 not found). Only `execute()` in `cmd/sealrun/main.go` turns an error into a process exit code.
 - Approval failure is never consent (`internal/approve`): no GUI, missing osascript, unexpected output all mean exit 66.
 - Masking (`internal/mask`) replaces raw, standard base64 and URL-escaped forms; longer patterns first; the writer holds back `max(len(pattern))-1` bytes across writes.
-- `MinMaskableLen = 8` (`internal/config`); shorter values need `mask = false` or exit 67.
+- `MinMaskableLen = 8` (`internal/config`); shorter values need `mask = false` or exit 67. Auto-mapped dotenv keys follow the same rule: those files hold secrets only.
+- `run` without `--only` must not walk the project tree (`Config.Defaults`); only `All` and a `Find` miss may. Without a project file nothing walks at all: `.seal` is looked up in the working directory and its parents only.
 - AWS clients are created lazily; `list` and `describe` must never load credentials.
 - `--no-mask` with `--agent` is a config error (64).
 - The clipboard clear helper receives a SHA-256 on stdin, never the value.

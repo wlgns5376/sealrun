@@ -1,6 +1,7 @@
 package main
 
 import (
+	"context"
 	"os"
 	"path/filepath"
 	"strings"
@@ -68,6 +69,66 @@ func TestDoctorDotenv(t *testing.T) {
 	data, _ := os.ReadFile(a.auditPath)
 	if !strings.Contains(string(data), `"cmd":"doctor"`) || !strings.Contains(string(data), `"cwd":"`) {
 		t.Fatalf("audit missing doctor event: %s", data)
+	}
+}
+
+func TestKeychain(t *testing.T) {
+	a, out, _ := fixture(t)
+	appendConfig(t, a, "\n[backend.keychain]\nservice = \"myapp\"\n\n[secrets.\"kc/token\"]\nbackend = \"keychain\"\nkey = \"token\"\n")
+	var args []string
+	a.security = func(_ context.Context, a ...string) ([]byte, []byte, int, error) {
+		args = a
+		return []byte("testdata-secret-kc\n"), nil, 0, nil
+	}
+	if code := execute(a, []string{"run", "--only", "kc/token", "--", "sh", "-c", "echo $KC_TOKEN"}); code != 0 {
+		t.Fatalf("code = %d", code)
+	}
+	if got := out.String(); got != "[sealrun:kc/token]\n" {
+		t.Fatalf("stdout = %q", got)
+	}
+	if got := strings.Join(args, " "); got != "find-generic-password -s myapp -a token -w" {
+		t.Fatalf("security args = %q", got)
+	}
+
+	out.Reset()
+	execute(a, []string{"doctor"})
+	got := squash(out.String())
+	for _, want := range []string{"backend keychain service=myapp", "kc/token keychain ok (len 18, masked)"} {
+		if !strings.Contains(got, want) {
+			t.Errorf("output missing %q:\n%s", want, got)
+		}
+	}
+	if strings.Contains(got, "testdata-secret") {
+		t.Fatalf("output leaks a value:\n%s", got)
+	}
+}
+
+func TestDoctorWarnsUnignoredFile(t *testing.T) {
+	a, out, _ := fixture(t)
+	for _, f := range []string{".seal", "sub/.seal"} {
+		if err := os.MkdirAll(filepath.Dir(f), 0o700); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(f, []byte("SEAL_TOKEN=testdata-secret-seal\n"), 0o600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	a.gitIgnored = func(_ context.Context, path string) (bool, bool) {
+		switch {
+		case strings.HasSuffix(path, filepath.Join("sub", ".seal")):
+			return false, true // in a repository, not ignored
+		case strings.HasSuffix(path, ".seal"):
+			return true, true
+		}
+		return false, false // not in a repository
+	}
+	execute(a, []string{"doctor"})
+	got := squash(out.String())
+	if n := strings.Count(got, "dotenv WARN"); n != 1 || !strings.Contains(got, filepath.Join("sub", ".seal")+" is not ignored by git") {
+		t.Errorf("want one warning, for sub/.seal:\n%s", got)
+	}
+	if strings.Contains(got, "testdata-secret") {
+		t.Fatalf("output leaks a value:\n%s", got)
 	}
 }
 

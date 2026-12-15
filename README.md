@@ -4,7 +4,7 @@
 
 Run commands with secrets injected as environment variables — without the caller (you, or an AI agent) ever seeing the values.
 
-sealrun does **not** add another vault. It reads from what you already use (AWS Secrets Manager, SSM Parameter Store, dotenv files), injects the values into a child process, and masks them in the child's output.
+sealrun does **not** add another vault. It reads from what you already use (AWS Secrets Manager, SSM Parameter Store, macOS Keychain, dotenv files), injects the values into a child process, and masks them in the child's output.
 
 ```sh
 $ sealrun run --agent --only db/password -- sh -c 'echo "pw=$MYSQL_PWD"'
@@ -27,8 +27,10 @@ Or download a binary from [Releases](https://github.com/wlgns5376/sealrun/releas
 
 ```sh
 cd your-project
-sealrun init              # writes .sealrun.toml; maps keys of an existing .env automatically
-                          # (other files: sealrun init --dotenv secrets.env --dotenv tests/secrets.env)
+sealrun init              # writes .sealrun.toml
+printf 'DB_PASSWORD=...\n' > .seal && echo .seal >> .gitignore
+                          # every key of a .seal file, in any project directory, is a secret
+                          # (an existing file instead: sealrun init --dotenv .env)
 sealrun list              # names, backends, env vars — never values
 sealrun doctor            # config, backend access, hook installation
 sealrun run --only db/password -- mysql -h "$DB_HOST" -u app -e 'select 1'
@@ -81,6 +83,9 @@ region = "ap-northeast-2"
 [backend.dotenv]
 path = ".env"
 
+[backend.keychain]
+service = "sealrun"          # optional; this is the default
+
 [backend.awssm.prod]         # named instance, used as backend = "awssm.prod"
 region = "ap-northeast-2"
 profile = "prod"
@@ -105,6 +110,10 @@ approve = true               # macOS dialog before every injection
 backend = "dotenv"
 key = "SLACK_WEBHOOK_URL"
 
+[secrets."github/token"]
+backend = "keychain"
+key = "github-token"         # account name of the Keychain item
+
 [secrets."feature/flag"]
 backend = "ssm"
 key = "/dev/flags/x"
@@ -113,14 +122,39 @@ mask = false                 # values shorter than 8 chars need this, or run fai
 
 Names match `[a-z0-9_-]+(/[a-z0-9_-]+)*`.
 
-Backends: `[backend.<kind>]` is the default instance (`backend = "<kind>"`), `[backend.<kind>.<name>]` a named one (`backend = "<kind>.<name>"`), so one project can use several dotenv files or AWS profiles. Instance names follow the secret name pattern and cannot be a setting of that kind (`region`, `profile`, `path`). Project and global files merge per instance; the project wins on the same ID. A relative dotenv `path` is resolved against the directory of the file that declares it; an undeclared default dotenv backend uses `.env` next to the file that defines the secret.
+Backends: `[backend.<kind>]` is the default instance (`backend = "<kind>"`), `[backend.<kind>.<name>]` a named one (`backend = "<kind>.<name>"`), so one project can use several dotenv files or AWS profiles. Instance names follow the secret name pattern and cannot be a setting of that kind (`region`, `profile`, `path`, `discover`, `service`). Project and global files merge per instance; the project wins on the same ID. A relative dotenv `path` is resolved against the directory of the file that declares it; an undeclared default dotenv backend uses `.env` next to the file that defines the secret.
+
+Keychain (macOS only): a secret is a generic password item whose service is the backend's `service` (default `sealrun`) and whose account is the secret's `key`. sealrun only reads it, through `/usr/bin/security`; store the value yourself with `security add-generic-password -s sealrun -a github-token -w`, which prompts for it. `field` is not supported.
+
+### Dotenv files need no mappings
+
+Every key of a dotenv file sealrun knows about is a secret, with no `[secrets]` entry; adding a key to the file is enough. The environment variable is the key itself and the name is the key in lower case. Because every key is injected and masked, **keep only secrets in these files** and leave plain settings such as `PORT=3000` in a file sealrun does not read (a value shorter than 8 characters stops the run with 67, like any other secret).
+
+**A file named `.seal` is known without any setting.** Create it, put `KEY=value` lines in it and add `.seal` to `.gitignore`; `doctor` prints a `WARN` line for every auto-mapped file git does not ignore. Other files are named in the configuration:
+
+```toml
+[backend.dotenv]
+path = ".env"                  # one file; names are db_password, api_token, ...
+discover = [".secret"]         # look for this file name instead of .seal ([] turns the search off)
+
+[backend.dotenv.ci]
+path = "ci/secrets.env"        # names are prefixed with the instance: ci/token
+```
+
+`discover` takes file names, not paths, and replaces `.seal`. Files are searched below the directory of `.sealrun.toml`, skipping hidden directories, `node_modules` and `vendor`. A key of `apps/api/.seal` is named `apps/api/<key>`; a key of the file next to `.sealrun.toml` has no prefix.
+
+Without a `.sealrun.toml` there is no project tree: sealrun reads the `.seal` files of the working directory and its parents only (the nearest one wins a name, no prefix) and never searches downwards. That is enough to use sealrun with no configuration file at all.
+
+`run` without `--only` injects, in this order of precedence: explicit `[secrets]` entries, discovered files in the working directory and its parents up to the project root (the nearest file wins a variable), then the files declared with `path`. Discovered files in other directories are not injected; name them, e.g. `--only apps/api/db_password`. `run` never walks the tree for this; only `list`, `doctor` and a name that is found nowhere nearer do.
+
+Write a `[secrets]` entry only to change something: another env name, `approve = true`, `mask = false`. It replaces the automatic one when it has the same name or reads the same file and key. Keys that are not valid variable names are skipped. Without `path`, the default dotenv backend (`.env`, used by explicit entries) is not mapped automatically.
 
 ## Commands
 
 | command | does | exposes value? |
 |---|---|---|
-| `init [--dotenv f]...` | create `.sealrun.toml`, mapping keys of an existing `.env` (or each `f`, declared as a dotenv backend named after its path: `tests/secrets.env` → `dotenv.tests/secrets`; a key found in several files gets the backend name as prefix) | no |
-| `list` | names, backend, env var, approve/mask flags | no |
+| `init [--dotenv f]... [--discover name]...` | create `.sealrun.toml`. Each `f` is declared as a dotenv backend named after its path (`.env` → `dotenv`, `tests/secrets.env` → `dotenv.tests/secrets`); each `name` goes into `discover` (replacing `.seal`). No per-key mapping is written | no |
+| `list` | names, backend, env var, approve/mask flags; `auto` in SOURCE marks a dotenv key without a mapping | no |
 | `describe <name>` | backend, key, field, value length and shape, last use | no (length/shape only) |
 | `run [flags] -- cmd args...` | resolve → inject → exec → mask stdout/stderr | child process only |
 | `get <name>` | copy to clipboard, cleared after 30 s (`--stdout` prints and is audited as exposed) | yes — for humans |
@@ -132,7 +166,7 @@ Backends: `[backend.<kind>]` is the default instance (`backend = "<kind>"`), `[b
 
 | flag | meaning |
 |---|---|
-| `--only a,b` | inject only these names (default: all; warned when combined with `--agent`) |
+| `--only a,b` | inject only these names (default: see "Dotenv files need no mappings"; warned when combined with `--agent`) |
 | `--env-file f` | lines `KEY=sealrun://name` are resolved; plain `KEY=val` lines pass through |
 | `--agent` | force masking, audit `agent=true`, label the approval dialog. The skill always sets this |
 | `--no-mask` | disable masking (interactive programs). Incompatible with `--agent` |
@@ -179,10 +213,11 @@ Child stdout and stderr go through a pipe and are rewritten as a stream. For eve
 
 `hooks/sealrun-guard.sh` is a Claude Code `PreToolUse` hook for `Bash`. It blocks, with a message pointing at `sealrun run --agent --only <name>` / `sealrun list|describe`:
 
-- `cat|head|tail|less|grep|sed|awk|...` on `.env*` files
+- `cat|head|tail|less|grep|sed|awk|...` on `.env*`, `.seal`, `.secret` and `.secrets` files (a `discover` name of your own is not covered)
 - `aws secretsmanager get-secret-value` / `batch-get-secret-value`
 - `aws ssm get-parameter(s) --with-decryption`
 - bare `env`, `printenv`, `export -p`
+- `security find-generic-password` / `find-internet-password` with `-w` or `-g`, `security dump-keychain -d`
 - `sealrun get`, `sealrun run --no-mask`, and `sealrun run` without `--agent`
 
 The hook always exits 0 and returns a deny decision; it is not a sandbox. `hooks/test.sh` holds the case table.

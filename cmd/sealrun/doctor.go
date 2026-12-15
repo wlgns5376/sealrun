@@ -5,6 +5,9 @@ import (
 	"errors"
 	"fmt"
 	"os"
+	"os/exec"
+	"path/filepath"
+	"slices"
 	"sort"
 	"strings"
 	"text/tabwriter"
@@ -14,6 +17,7 @@ import (
 
 	"github.com/wlgns5376/sealrun/internal/audit"
 	"github.com/wlgns5376/sealrun/internal/backend"
+	"github.com/wlgns5376/sealrun/internal/backend/keychain"
 	"github.com/wlgns5376/sealrun/internal/config"
 	"github.com/wlgns5376/sealrun/internal/run"
 )
@@ -51,7 +55,13 @@ func (a *app) doctor(ctx context.Context) int {
 
 	fmt.Fprintf(w, "config\t%s\t%s\n", fileStatus(a.projectPath), "project")
 	fmt.Fprintf(w, "config\t%s\t%s\n", fileStatus(a.globalPath), "global")
-	cfg, err := config.Load(a.projectPath, a.globalPath)
+	cfg, err := a.load()
+	if err != nil {
+		fmt.Fprintf(w, "config\tFAIL\t%v\n", err)
+		w.Flush()
+		return run.ExitConfig
+	}
+	secrets, err := cfg.All(cwd())
 	if err != nil {
 		fmt.Fprintf(w, "config\tFAIL\t%v\n", err)
 		w.Flush()
@@ -61,6 +71,7 @@ func (a *app) doctor(ctx context.Context) int {
 	fmt.Fprintf(w, "hook\t%s\t%s\n", hs, hd)
 
 	printBackends(w, cfg)
+	a.warnTracked(ctx, w, secrets)
 	w.Flush()
 
 	backends := a.backends(cfg)
@@ -69,21 +80,20 @@ func (a *app) doctor(ctx context.Context) int {
 	w = tabwriter.NewWriter(a.stdout, 2, 8, 2, ' ', 0)
 	defer w.Flush()
 	fmt.Fprintln(w, "\nSECRET\tBACKEND\tSTATUS")
-	for _, s := range cfg.Secrets() {
+	for _, s := range secrets {
 		names = append(names, s.Name)
 		status, code := checkSecret(ctx, cfg, backends, s)
 		fmt.Fprintf(w, "%s\t%s\t%s\n", s.Name, s.Backend, status)
 		worst = worstOf(worst, code)
 	}
-	cwd, _ := os.Getwd()
-	a.audit(audit.Event{Cmd: "doctor", Names: names, Exit: worst, CWD: cwd})
+	a.audit(audit.Event{Cmd: "doctor", Names: names, Exit: worst, CWD: cwd()})
 	return worst
 }
 
 // checkSecret resolves one secret and describes the outcome. The value
 // itself never leaves this function.
 func checkSecret(ctx context.Context, cfg *config.Config, backends map[string]backend.Backend, s config.Secret) (string, int) {
-	b, ok := backends[s.Backend]
+	b, ok := run.BackendFor(backends, s)
 	if !ok {
 		return fmt.Sprintf("FAIL backend %q not available", s.Backend), run.ExitConfig
 	}
@@ -108,6 +118,40 @@ func checkSecret(ctx context.Context, cfg *config.Config, backends map[string]ba
 	return fmt.Sprintf("ok (len %d, %s)", len(v), mask), 0
 }
 
+// warnTracked prints a line for every auto-mapped dotenv file git does
+// not ignore: such a file is one `git add` away from being committed.
+func (a *app) warnTracked(ctx context.Context, w *tabwriter.Writer, secrets []config.Secret) {
+	if a.gitIgnored == nil {
+		return
+	}
+	var files []string
+	for _, s := range secrets {
+		if s.File != "" && !slices.Contains(files, s.File) {
+			files = append(files, s.File)
+		}
+	}
+	sort.Strings(files)
+	for _, f := range files {
+		if ignored, ok := a.gitIgnored(ctx, f); ok && !ignored {
+			fmt.Fprintf(w, "dotenv\tWARN\t%s is not ignored by git; add it to .gitignore\n", f)
+		}
+	}
+}
+
+// gitIgnored asks git whether it ignores path. A tracked file counts as
+// not ignored.
+func gitIgnored(ctx context.Context, path string) (ignored, ok bool) {
+	err := exec.CommandContext(ctx, "git", "-C", filepath.Dir(path), "check-ignore", "-q", "--", path).Run()
+	if err == nil {
+		return true, true
+	}
+	var ee *exec.ExitError
+	if errors.As(err, &ee) && ee.ExitCode() == 1 {
+		return false, true
+	}
+	return false, false // not a repository, or no git
+}
+
 // authHint tells the user which profile to log in to.
 func authHint(profile string) string {
 	if profile == "" {
@@ -126,6 +170,9 @@ func profileFor(cfg *config.Config, s config.Secret) string {
 }
 
 func printBackends(w *tabwriter.Writer, cfg *config.Config) {
+	if len(cfg.Discover) > 0 {
+		fmt.Fprintf(w, "discover\t%s\tdotenv file names searched in the project\n", strings.Join(cfg.Discover, " "))
+	}
 	ids := make([]string, 0, len(cfg.Backends))
 	for id := range cfg.Backends {
 		ids = append(ids, id)
@@ -139,6 +186,12 @@ func printBackends(w *tabwriter.Writer, cfg *config.Config) {
 			fmt.Fprintf(w, "backend\t%s\tregion=%s profile=%s\n", id, orDefault(b.Region), orDefault(b.Profile))
 		case config.BackendSSM:
 			fmt.Fprintf(w, "backend\t%s\tregion=%s\n", id, orDefault(b.Region))
+		case config.BackendKeychain:
+			service := b.Service
+			if service == "" {
+				service = keychain.DefaultService
+			}
+			fmt.Fprintf(w, "backend\t%s\tservice=%s\n", id, service)
 		}
 	}
 }

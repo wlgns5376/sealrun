@@ -4,7 +4,7 @@
 
 시크릿을 환경변수로 주입해서 명령을 실행하되, 호출한 쪽(사람이든 AI 에이전트든)은 값을 절대 보지 못하게 하는 도구입니다.
 
-sealrun 은 **새 볼트를 만들지 않습니다.** 이미 쓰고 있는 저장소(AWS Secrets Manager, SSM Parameter Store, dotenv 파일)에서 값을 읽어 자식 프로세스에 넣고, 자식의 출력에서 그 값을 가립니다.
+sealrun 은 **새 볼트를 만들지 않습니다.** 이미 쓰고 있는 저장소(AWS Secrets Manager, SSM Parameter Store, macOS 키체인, dotenv 파일)에서 값을 읽어 자식 프로세스에 넣고, 자식의 출력에서 그 값을 가립니다.
 
 ```sh
 $ sealrun run --agent --only db/password -- sh -c 'echo "pw=$MYSQL_PWD"'
@@ -27,8 +27,10 @@ brew install --cask wlgns5376/tap/sealrun
 
 ```sh
 cd your-project
-sealrun init              # .sealrun.toml 생성. 기존 .env 의 키를 자동으로 매핑
-                          # (다른 파일: sealrun init --dotenv secrets.env --dotenv tests/secrets.env)
+sealrun init              # .sealrun.toml 생성
+printf 'DB_PASSWORD=...\n' > .seal && echo .seal >> .gitignore
+                          # 프로젝트 어느 폴더에 있든 .seal 파일의 키는 전부 시크릿이 됨
+                          # (이미 있는 파일을 쓰려면: sealrun init --dotenv .env)
 sealrun list              # 이름·백엔드·환경변수만 표시, 값은 절대 안 나옴
 sealrun doctor            # 설정, 백엔드 접근, 훅 설치 상태 점검
 sealrun run --only db/password -- mysql -h "$DB_HOST" -u app -e 'select 1'
@@ -81,6 +83,9 @@ region = "ap-northeast-2"
 [backend.dotenv]
 path = ".env"
 
+[backend.keychain]
+service = "sealrun"          # 생략 가능. 기본값이 sealrun
+
 [backend.awssm.prod]         # 이름 붙인 backend. backend = "awssm.prod" 로 사용
 region = "ap-northeast-2"
 profile = "prod"
@@ -105,6 +110,10 @@ approve = true               # 주입할 때마다 macOS 다이얼로그로 승�
 backend = "dotenv"
 key = "SLACK_WEBHOOK_URL"
 
+[secrets."github/token"]
+backend = "keychain"
+key = "github-token"         # 키체인 항목의 계정 이름
+
 [secrets."feature/flag"]
 backend = "ssm"
 key = "/dev/flags/x"
@@ -113,14 +122,39 @@ mask = false                 # 8자 미만 값은 이 설정이 없으면 67 로
 
 이름은 `[a-z0-9_-]+(/[a-z0-9_-]+)*` 형식이어야 합니다.
 
-Backend: `[backend.<종류>]` 는 기본 backend(`backend = "<종류>"`), `[backend.<종류>.<이름>]` 은 이름 붙인 backend(`backend = "<종류>.<이름>"`)입니다. 그래서 한 프로젝트에서 dotenv 파일이나 AWS profile 을 여러 개 쓸 수 있습니다. backend 이름은 시크릿 이름과 같은 형식이고, 그 종류의 설정 키(`region`, `profile`, `path`)는 이름으로 쓸 수 없습니다. 프로젝트와 global 설정은 backend 단위로 합치며, 같은 이름이면 프로젝트 것을 씁니다. dotenv 의 상대 `path` 는 그 backend 를 선언한 설정 파일의 폴더 기준입니다. 선언하지 않은 기본 dotenv backend 는 시크릿을 정의한 설정 파일 옆의 `.env` 를 씁니다.
+Backend: `[backend.<종류>]` 는 기본 backend(`backend = "<종류>"`), `[backend.<종류>.<이름>]` 은 이름 붙인 backend(`backend = "<종류>.<이름>"`)입니다. 그래서 한 프로젝트에서 dotenv 파일이나 AWS profile 을 여러 개 쓸 수 있습니다. backend 이름은 시크릿 이름과 같은 형식이고, 그 종류의 설정 키(`region`, `profile`, `path`, `discover`, `service`)는 이름으로 쓸 수 없습니다. 프로젝트와 global 설정은 backend 단위로 합치며, 같은 이름이면 프로젝트 것을 씁니다. dotenv 의 상대 `path` 는 그 backend 를 선언한 설정 파일의 폴더 기준입니다. 선언하지 않은 기본 dotenv backend 는 시크릿을 정의한 설정 파일 옆의 `.env` 를 씁니다.
+
+키체인(macOS 전용): 시크릿 하나가 일반 암호 항목 하나입니다. 항목의 서비스는 backend 의 `service`(기본값 `sealrun`), 계정은 시크릿의 `key` 입니다. sealrun 은 `/usr/bin/security` 로 읽기만 합니다. 값은 `security add-generic-password -s sealrun -a github-token -w` 로 직접 넣으세요. 이 명령이 값을 물어봅니다. `field` 는 쓸 수 없습니다.
+
+### dotenv 파일은 매핑이 필요 없습니다
+
+sealrun 이 아는 dotenv 파일의 키는 `[secrets]` 항목 없이 전부 시크릿이 됩니다. 파일에 키를 추가하기만 하면 됩니다. 환경변수 이름은 키 그대로이고, 시크릿 이름은 키를 소문자로 바꾼 것입니다. 모든 키를 주입하고 가리므로 **이 파일에는 비밀만 두세요.** `PORT=3000` 같은 일반 설정은 sealrun 이 읽지 않는 파일에 둡니다(8자 미만 값은 다른 시크릿과 똑같이 종료 코드 67 로 실행을 막습니다).
+
+**이름이 `.seal` 인 파일은 설정 없이 잡힙니다.** 파일을 만들어 `KEY=value` 줄을 적고 `.gitignore` 에 `.seal` 을 추가하세요. 자동으로 잡힌 파일을 git 이 무시하지 않으면 `doctor` 가 파일마다 `WARN` 줄을 출력합니다. 다른 파일은 설정에 적습니다.
+
+```toml
+[backend.dotenv]
+path = ".env"                  # 파일 하나. 이름은 db_password, api_token, ...
+discover = [".secret"]         # .seal 대신 이 이름의 파일을 찾음 ([] 이면 찾지 않음)
+
+[backend.dotenv.ci]
+path = "ci/secrets.env"        # 이름 앞에 backend 이름이 붙음: ci/token
+```
+
+`discover` 에는 경로가 아니라 파일 이름을 적으며, 적으면 `.seal` 대신 그 이름만 찾습니다. `.sealrun.toml` 이 있는 폴더 아래를 찾으며 숨김 폴더, `node_modules`, `vendor` 는 건너뜁니다. `apps/api/.seal` 의 키는 `apps/api/<키>` 라는 이름이 되고, `.sealrun.toml` 옆 파일의 키에는 접두어가 없습니다.
+
+`.sealrun.toml` 이 없으면 프로젝트 범위도 없습니다. 이때는 현재 폴더와 상위 폴더의 `.seal` 만 읽고(같은 이름은 가까운 파일이 이기며 접두어가 없습니다) 하위 폴더는 찾지 않습니다. 그래서 설정 파일 없이 `.seal` 만으로도 sealrun 을 쓸 수 있습니다.
+
+`--only` 없는 `run` 은 다음 순서로 주입합니다. 먼저 `[secrets]` 에 직접 적은 항목, 다음으로 현재 폴더와 프로젝트 루트까지의 상위 폴더에서 찾은 파일(같은 변수는 가까운 파일이 이깁니다), 마지막으로 `path` 로 선언한 파일입니다. 다른 폴더에서 찾은 파일은 주입하지 않으므로 `--only apps/api/db_password` 처럼 이름으로 고릅니다. `run` 은 이 때문에 폴더 전체를 훑지 않습니다. `list`, `doctor`, 그리고 가까운 곳에서 못 찾은 이름을 줬을 때만 훑습니다.
+
+`[secrets]` 항목은 무언가를 바꿀 때만 씁니다. 환경변수 이름을 바꾸거나 `approve = true`, `mask = false` 를 줄 때입니다. 이름이 같거나 같은 파일의 같은 키를 읽는 항목이 있으면 자동 항목 대신 그것을 씁니다. 환경변수 이름으로 쓸 수 없는 키는 건너뜁니다. `path` 를 적지 않은 기본 dotenv backend(`.env`, 직접 적은 항목이 쓰는 파일)는 자동으로 매핑하지 않습니다.
 
 ## 명령
 
 | 명령 | 하는 일 | 값 노출? |
 |---|---|---|
-| `init [--dotenv f]...` | `.sealrun.toml` 생성, 기존 `.env`(또는 각 `f`) 의 키 매핑. `f` 는 경로에서 딴 이름의 dotenv backend 로 선언됨(`tests/secrets.env` → `dotenv.tests/secrets`). 여러 파일에 같은 키가 있으면 시크릿 이름 앞에 backend 이름을 붙임 | 없음 |
-| `list` | 이름, 백엔드, 환경변수, approve/mask 플래그 | 없음 |
+| `init [--dotenv f]... [--discover name]...` | `.sealrun.toml` 생성. 각 `f` 는 경로에서 딴 이름의 dotenv backend 로 선언됨(`.env` → `dotenv`, `tests/secrets.env` → `dotenv.tests/secrets`). 각 `name` 은 `discover` 에 들어감(`.seal` 을 대체). 키별 매핑은 쓰지 않음 | 없음 |
+| `list` | 이름, 백엔드, 환경변수, approve/mask 플래그. SOURCE 가 `auto` 면 매핑 없이 잡힌 dotenv 키 | 없음 |
 | `describe <name>` | 백엔드, 키, 필드, 값 길이와 형태, 마지막 사용 | 없음 (길이·형태만) |
 | `run [flags] -- cmd args...` | 해석 → 주입 → 실행 → stdout/stderr 마스킹 | 자식 프로세스만 |
 | `get <name>` | 클립보드에 복사, 30초 후 삭제 (`--stdout` 은 출력하고 audit 에 exposed 기록) | 있음. 사람용 |
@@ -132,7 +166,7 @@ Backend: `[backend.<종류>]` 는 기본 backend(`backend = "<종류>"`), `[back
 
 | 플래그 | 의미 |
 |---|---|
-| `--only a,b` | 이 이름들만 주입 (기본: 전부. `--agent` 없이 쓰면 경고) |
+| `--only a,b` | 이 이름들만 주입 (기본: "dotenv 파일은 매핑이 필요 없습니다" 참고. `--agent` 없이 쓰면 경고) |
 | `--env-file f` | `KEY=sealrun://name` 줄은 해석해서 주입, 일반 `KEY=val` 줄은 그대로 통과 |
 | `--agent` | 마스킹 강제, audit 에 `agent=true`, 승인 다이얼로그에 표시. 스킬은 항상 이 플래그를 붙임 |
 | `--no-mask` | 마스킹 끄기 (대화형 프로그램용). `--agent` 와 같이 못 씀 |
@@ -179,10 +213,11 @@ Backend: `[backend.<종류>]` 는 기본 backend(`backend = "<종류>"`), `[back
 
 `hooks/sealrun-guard.sh` 는 Claude Code 의 `Bash` 용 `PreToolUse` 훅입니다. 아래 명령을 차단하고 `sealrun run --agent --only <name>` / `sealrun list|describe` 를 쓰라는 메시지를 돌려줍니다.
 
-- `.env*` 파일에 대한 `cat|head|tail|less|grep|sed|awk|...`
+- `.env*`, `.seal`, `.secret`, `.secrets` 파일에 대한 `cat|head|tail|less|grep|sed|awk|...` (`discover` 에 직접 정한 다른 이름은 막지 못함)
 - `aws secretsmanager get-secret-value` / `batch-get-secret-value`
 - `aws ssm get-parameter(s) --with-decryption`
 - 인자 없는 `env`, `printenv`, `export -p`
+- `-w` 나 `-g` 를 붙인 `security find-generic-password` / `find-internet-password`, `security dump-keychain -d`
 - `sealrun get`, `sealrun run --no-mask`, `--agent` 없는 `sealrun run`
 
 훅은 항상 종료 코드 0 으로 deny 결정을 돌려줍니다. 샌드박스가 아닙니다. 케이스 표는 `hooks/test.sh` 에 있습니다.
