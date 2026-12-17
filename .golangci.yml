@@ -7,3 +7,6 @@ linters:
     - staticcheck
     - unused
     - misspell
+  exclusions:
+    presets:
+      - std-error-handling

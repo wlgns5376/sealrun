@@ -49,6 +49,11 @@ backend = "dotenv"
 key = "SHORT"
 mask = false
 
+[secrets."plain"]
+backend = "dotenv"
+key = "PLAIN"
+mask = false
+
 [secrets."admin"]
 backend = "dotenv"
 key = "ADMIN"
@@ -78,6 +83,7 @@ func newOpts(t *testing.T, args ...string) (Options, *bytes.Buffer, *bytes.Buffe
 	be := &mockBackend{values: map[string]string{
 		"DB_PASSWORD": "hunter22-secret",
 		"SHORT":       "abc",
+		"PLAIN":       "testdata-secret-plain",
 		"ADMIN":       "admin-secret-value",
 	}}
 	return Options{
@@ -189,6 +195,80 @@ func TestRunShortWithMaskFalse(t *testing.T) {
 	}
 	if got := out.String(); got != "abc\n" {
 		t.Errorf("stdout = %q", got)
+	}
+}
+
+func TestAuditCommandMasksUnmaskedSecret(t *testing.T) {
+	const secret = "testdata-secret-plain"
+	opts, out, _ := newOpts(t, "echo", secret)
+	opts.Only = []string{"plain"}
+	res, err := Run(context.Background(), opts)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := out.String(); got != secret+"\n" {
+		t.Fatalf("stdout = %q, want the value (mask = false)", got)
+	}
+	if strings.Contains(res.Command, secret) || strings.Contains(res.Command, "testdata-secret") {
+		t.Fatalf("audit command contains the value: %q", res.Command)
+	}
+	if res.Command != "echo [sealrun:plain]" {
+		t.Errorf("command = %q", res.Command)
+	}
+	if !res.Exposed {
+		t.Error("exposed = false, want true")
+	}
+
+	opts, out, _ = newOpts(t, "echo", "hunter22-secret")
+	opts.Only = []string{"db/password"}
+	opts.NoMask = true
+	res, err = Run(context.Background(), opts)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got := out.String(); got != "hunter22-secret\n" {
+		t.Fatalf("stdout = %q", got)
+	}
+	if strings.Contains(res.Command, "hunter22-secret") {
+		t.Fatalf("audit command contains the value: %q", res.Command)
+	}
+	if res.Command != "echo [sealrun:db/password]" {
+		t.Errorf("command = %q", res.Command)
+	}
+}
+
+func TestRunAuditFields(t *testing.T) {
+	long := strings.Repeat("a", MaxCommandLen)
+	tests := []struct {
+		name        string
+		only        string
+		noMask      bool
+		args        []string
+		wantExposed bool
+		wantCommand string
+	}{
+		{"masked", "db/password", false, []string{"echo", "hunter22-secret"}, false, "echo [sealrun:db/password]"},
+		{"no-mask", "db/password", true, []string{"true"}, true, "true"},
+		{"mask false", "short/ok", false, []string{"true"}, true, "true"},
+		{"long command", "db/password", false, []string{"echo", long}, false, "echo " + long[:MaxCommandLen-5] + "..."},
+		{"not resolved", "nope", false, []string{"echo", "hunter22-secret"}, false, ""},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			opts, _, _ := newOpts(t, tc.args...)
+			opts.Only = []string{tc.only}
+			opts.NoMask = tc.noMask
+			res, _ := Run(context.Background(), opts)
+			if res.Exposed != tc.wantExposed {
+				t.Errorf("exposed = %v, want %v", res.Exposed, tc.wantExposed)
+			}
+			if res.Command != tc.wantCommand {
+				t.Errorf("command = %.80q, want %.80q", res.Command, tc.wantCommand)
+			}
+			if strings.Contains(res.Command, "hunter22-secret") {
+				t.Fatal("command contains the value")
+			}
+		})
 	}
 }
 

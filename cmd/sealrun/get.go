@@ -32,14 +32,14 @@ value instead and is recorded in the audit log as an exposure.`,
 				return err
 			}
 			name := args[0]
-			s, ok := cfg.Get(name)
-			if !ok {
-				return &run.Error{Code: run.ExitConfig, Err: fmt.Errorf("unknown secret %q", name)}
+			s, err := find(cfg, name)
+			if err != nil {
+				return err
 			}
 			cwd, _ := os.Getwd()
 			ev := audit.Event{Cmd: "get", Names: []string{name}, Exposed: toStdout, CWD: cwd}
 
-			b, ok := a.backends(cfg)[s.Backend]
+			b, ok := run.BackendFor(a.backends(cfg), s)
 			if !ok {
 				ev.Exit = run.ExitConfig
 				a.audit(ev)
