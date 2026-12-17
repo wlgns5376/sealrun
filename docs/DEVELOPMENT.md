@@ -13,7 +13,7 @@ How the code is organised, how to change it, and how to ship it. Rules that must
 | `cmd/sealrun/init.go` | `init`, `add` |
 | `cmd/sealrun/doctor.go` | `doctor` |
 | `cmd/sealrun/install.go` | `install-skill` |
-| `internal/config` | `FindProject()` (nearest `.sealrun.toml` upwards), load and merge it with `~/.config/sealrun/config.toml`, default and named backend instances (`Config.Backends` keyed by ID), validation, `MinMaskableLen`; `auto.go`: auto-mapped dotenv keys, `.seal` as the default discovered name (`All` walks the tree, `Defaults` and `Find` avoid it; without a project file only parents are looked at) |
+| `internal/config` | `FindProject()` (nearest `.sealrun.toml` upwards), load and merge it with `~/.config/sealrun/config.toml`, default and named backend instances (`Config.Backends` keyed by ID), validation, `MinMaskableLen`; `auto.go`: auto-mapped dotenv keys, `.seal` as the default discovered name (`All` walks the tree, `Defaults` and `Find` avoid it; without a project file only parents up to the git root or `$HOME` are looked at, and discovered files must be regular, owned by the current user and not world-writable) |
 | `internal/backend` | `Backend` interface, `ErrNotFound`, `ErrAuth` |
 | `internal/backend/awsutil` | shared AWS config loading, JSON `field` extraction, auth error classification |
 | `internal/backend/awssm` | Secrets Manager (`AWSCURRENT`) |

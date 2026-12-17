@@ -24,6 +24,10 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and 
 
 ### Changed
 
+- Without a project file, `.seal` lookup stops at the nearest git root, or at `$HOME` when there is none, and at the working directory when that is outside `$HOME`. A discovered dotenv file that is not a regular file, is not owned by the current user, or is world-writable is rejected.
+- Case-only key clashes (`TOKEN` and `token`) are an error without a project file too, in one file or across the directories that were searched.
+- A `.seal` parse error is reported when no configuration file exists, instead of `no configuration file found`.
+- Audit `command` replaces every resolved secret value, including secrets with `mask = false`. Output masking is unchanged.
 - `init` no longer writes one `[secrets]` entry per dotenv key and no longer reads `.env` by default; pass `--dotenv <file>` or `--discover <name>`. Keys of several `--dotenv` files are told apart by the instance prefix of the name, and their env var stays the key.
 - `run --only` with two names that map to the same env var exits 64.
 - Audit log: `run` records `exposed: true` when at least one secret's output was not masked (`--no-mask` or `mask = false`).

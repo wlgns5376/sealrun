@@ -180,6 +180,11 @@ func TestAutoDefaultName(t *testing.T) {
 					t.Fatal(err)
 				}
 			}
+			// Stop the parent walk at the fixture so a .seal in the
+			// developer's home cannot change the result.
+			if tc.config == "" {
+				gitDir(t, root)
+			}
 			cwd := filepath.Join(root, "apps", "api")
 			def, err := cfg.Defaults(cwd)
 			if err != nil || names(def) != tc.defaults {
@@ -219,6 +224,10 @@ func TestAutoErrors(t *testing.T) {
 			ProjectFile: "version = 1\n\n[backend.dotenv]\npath = \"x.env\"\n",
 			"x.env":     "testdata-secret-without-key\n",
 		}, "line 1: expected KEY=VALUE"},
+		{"case-only keys", map[string]string{
+			ProjectFile: "version = 1\n",
+			".seal":     "TOKEN=testdata-secret-upper\ntoken=testdata-secret-lower\n",
+		}, `secret "token" is defined by both`},
 	}
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
@@ -235,5 +244,129 @@ func TestAutoErrors(t *testing.T) {
 				t.Fatalf("error leaks a value: %v", err)
 			}
 		})
+	}
+}
+
+func gitDir(t *testing.T, dir string) {
+	t.Helper()
+	if err := os.Mkdir(filepath.Join(dir, ".git"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func TestAutoCaseConflict(t *testing.T) {
+	tests := []struct {
+		name  string
+		files map[string]string
+		cwd   string // relative to the fixture root; empty means the root
+	}{
+		{"same file", map[string]string{
+			".seal": "TOKEN=testdata-secret-upper\ntoken=testdata-secret-lower\n",
+		}, ""},
+		{"parent and child", map[string]string{
+			".seal":     "TOKEN=testdata-secret-upper\n",
+			"sub/.seal": "token=testdata-secret-lower\n",
+		}, "sub"},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			root := tree(t, tc.files)
+			gitDir(t, root)
+			cwd := root
+			if tc.cwd != "" {
+				cwd = filepath.Join(root, tc.cwd)
+			}
+			cfg := Default()
+			for _, call := range []struct {
+				name string
+				fn   func(string) ([]Secret, error)
+			}{
+				{"Defaults", cfg.Defaults},
+				{"All", cfg.All},
+			} {
+				t.Run(call.name, func(t *testing.T) {
+					_, err := call.fn(cwd)
+					if err == nil || !strings.Contains(err.Error(), `secret "token" is defined by both`) {
+						t.Fatalf("err = %v", err)
+					}
+					if strings.Contains(err.Error(), "testdata-secret") {
+						t.Fatalf("error leaks a value: %v", err)
+					}
+				})
+			}
+			if _, _, err := cfg.Find("token", cwd); err == nil || !strings.Contains(err.Error(), `secret "token" is defined by both`) {
+				t.Fatalf("Find err = %v", err)
+			}
+		})
+	}
+}
+
+func TestAboveTrustBoundary(t *testing.T) {
+	base := tree(t, map[string]string{
+		".seal":                    "ABOVE=testdata-secret-above\n",
+		"home/.seal":               "HOMEKEY=testdata-secret-home\n",
+		"home/loose/.seal":         "LOOSE=testdata-secret-loose\n",
+		"home/repo/.seal":          "REPO=testdata-secret-repo\n",
+		"home/repo/sub/.seal":      "SUB=testdata-secret-sub\n",
+		"outside/.seal":            "OUT=testdata-secret-out\n",
+		"outside/work/.seal":       "WORK=testdata-secret-work\n",
+		"outside/repo/sub/.seal":   "INSIDE=testdata-secret-inside\n",
+		"home/repo/global.toml":    "version = 1\n",
+		"outside/work/global.toml": "version = 1\n",
+	})
+	gitDir(t, filepath.Join(base, "home", "repo"))
+	gitDir(t, filepath.Join(base, "outside", "repo"))
+	home := filepath.Join(base, "home")
+	t.Setenv("HOME", home)
+
+	tests := []struct {
+		name   string
+		cwd    string
+		global bool
+		want   string
+	}{
+		{"git root stops before home", filepath.Join(home, "repo", "sub"), false, "repo=REPO sub=SUB"},
+		{"git root with only a global file", filepath.Join(home, "repo", "sub"), true, "repo=REPO sub=SUB"},
+		{"no git stops at home", filepath.Join(home, "loose"), false, "homekey=HOMEKEY loose=LOOSE"},
+		{"outside home with no git is cwd only", filepath.Join(base, "outside", "work"), false, "work=WORK"},
+		{"outside home with no git, global file only", filepath.Join(base, "outside", "work"), true, "work=WORK"},
+		{"git root outside home", filepath.Join(base, "outside", "repo", "sub"), false, "inside=INSIDE"},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			cfg := Default()
+			if tc.global {
+				glob := filepath.Join(tc.cwd, "global.toml")
+				if _, err := os.Stat(glob); err != nil {
+					glob = filepath.Join(base, "home", "repo", "global.toml")
+				}
+				var err error
+				cfg, err = Load(filepath.Join(tc.cwd, "missing.toml"), glob)
+				if err != nil {
+					t.Fatal(err)
+				}
+			}
+			def, err := cfg.Defaults(tc.cwd)
+			if err != nil || names(def) != tc.want {
+				t.Fatalf("Defaults = %s, %v\nwant       %s", names(def), err, tc.want)
+			}
+			all, err := cfg.All(tc.cwd)
+			if err != nil || names(all) != tc.want {
+				t.Fatalf("All = %s, %v\nwant  %s", names(all), err, tc.want)
+			}
+			if strings.Contains(names(def), "ABOVE") || strings.Contains(names(def), "above") {
+				t.Fatalf("search crossed the trust boundary: %s", names(def))
+			}
+		})
+	}
+
+	// A parent key inside the boundary is visible; the same name outside is not.
+	cfg := Default()
+	s, ok, err := cfg.Find("work", filepath.Join(base, "outside", "work"))
+	if err != nil || !ok || s.Env != "WORK" {
+		t.Fatalf("Find work = %+v ok=%v err=%v", s, ok, err)
+	}
+	if _, ok, err := cfg.Find("out", filepath.Join(base, "outside", "work")); err != nil || ok {
+		t.Fatalf("Find out = ok=%v err=%v, want missing", ok, err)
 	}
 }

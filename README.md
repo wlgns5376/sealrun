@@ -143,7 +143,7 @@ path = "ci/secrets.env"        # names are prefixed with the instance: ci/token
 
 `discover` takes file names, not paths, and replaces `.seal`. Files are searched below the directory of `.sealrun.toml`, skipping hidden directories, `node_modules` and `vendor`. A key of `apps/api/.seal` is named `apps/api/<key>`; a key of the file next to `.sealrun.toml` has no prefix.
 
-Without a `.sealrun.toml` there is no project tree: sealrun reads the `.seal` files of the working directory and its parents only (the nearest one wins a name, no prefix) and never searches downwards. That is enough to use sealrun with no configuration file at all.
+Without a `.sealrun.toml` there is no project tree: sealrun reads the `.seal` files of the working directory and its parents up to the nearest directory that contains `.git`, or up to `$HOME` when there is no git root, and only the working directory when that directory is outside `$HOME`. The nearest file wins a name, there is no prefix, and nothing is searched downwards. A discovered file is rejected when it is not a regular file, is not owned by the current user, or is world-writable. That is enough to use sealrun with no configuration file at all.
 
 `run` without `--only` injects, in this order of precedence: explicit `[secrets]` entries, discovered files in the working directory and its parents up to the project root (the nearest file wins a variable), then the files declared with `path`. Discovered files in other directories are not injected; name them, e.g. `--only apps/api/db_password`. `run` never walks the tree for this; only `list`, `doctor` and a name that is found nowhere nearer do.
 
@@ -203,7 +203,7 @@ Child stdout and stderr go through a pipe and are rewritten as a stream. For eve
 {"ts":"2026-09-12T10:01:00+09:00","cmd":"get","names":["db/password"],"exposed":true,"agent":false}
 ```
 
-- `command`: the full command line with every maskable value replaced by `[sealrun:<name>]`, cut at 1024 bytes. Empty when the run failed before all secrets resolved.
+- `command`: the full command line with every resolved secret value replaced by `[sealrun:<name>]`, including values with `mask = false` (output masking is unchanged), cut at 1024 bytes. Empty when the run failed before all secrets resolved.
 - `exposed`: `get --stdout`, or a `run` whose output was not masked for at least one secret (`--no-mask` or `mask = false`).
 - `cwd` is recorded for `run`, `get` and `doctor`.
 

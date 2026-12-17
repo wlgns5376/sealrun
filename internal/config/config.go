@@ -166,8 +166,8 @@ func DefaultGlobalPath() string {
 }
 
 // Default is the configuration used when no file exists: no secrets, no
-// backends, only files named DefaultDiscover in the working directory and
-// its parents.
+// backends, only files named DefaultDiscover from the working directory
+// up to the trust boundary (see above).
 func Default() *Config {
 	return &Config{Backends: map[string]Backend{}, secrets: map[string]Secret{}, auto: map[string]bool{}, Discover: []string{DefaultDiscover}}
 }
@@ -190,6 +190,9 @@ func Load(projectPath, globalPath string) (*Config, error) {
 
 	cfg := Default()
 	cfg.Discover = nil
+	// root stays empty without a project file, including when only the
+	// global file exists. Discovery then uses above's trust boundary
+	// instead of walking to the filesystem root.
 	if proj != nil {
 		cfg.root = proj.dir
 	}

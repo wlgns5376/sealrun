@@ -44,6 +44,7 @@ The single progress record for sealrun. Read it before starting work; when an it
 
 ## Done
 
+- 2026-12-17 — Without a project file, `.seal` lookup stops at the git root (or `$HOME`, or the working directory when that is outside `$HOME`). Discovered files must be regular, owned by the current user and not world-writable. Case-only key clashes and `.seal` parse errors surface without a project file. Audit `command` masks `mask = false` values too.
 - 2026-12-17 — CI lint green again: golangci-lint pinned to v2.16.0, `std-error-handling` exclusion preset restores v1's default errcheck exclusions.
 - 2026-12-14 — `.seal` is discovered by default (no `discover` setting, works without any configuration file by looking at parents only); `doctor` warns about auto-mapped dotenv files git does not ignore; guard hook covers `.seal`.
 - 2026-12-14 — Dotenv keys without mappings: keys of declared dotenv files are secrets automatically, `[backend.dotenv] discover` finds files by name in the project tree, `run` injects the nearest ones without walking; `init --discover`; guard hook covers `.secret` / `.secrets`.

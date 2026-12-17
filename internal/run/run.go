@@ -85,8 +85,10 @@ type Result struct {
 	// Exposed is true when the child ran with at least one secret whose
 	// output was not masked (--no-mask or mask = false).
 	Exposed bool
-	// Command is the command line with resolved values masked, cut at
-	// MaxCommandLen. It stays empty until every secret has resolved.
+	// Command is the command line with every resolved secret value
+	// replaced, including secrets with mask = false, cut at
+	// MaxCommandLen. Output masking is separate. It stays empty until
+	// every secret has resolved.
 	Command string
 }
 
@@ -125,11 +127,17 @@ func Run(ctx context.Context, opts Options) (Result, error) {
 	}
 
 	var secrets []mask.Secret
+	// commandSecrets redacts the audit log even when output masking is
+	// off (mask = false, and --no-mask). The output masker stays as it was.
+	var commandSecrets []mask.Secret
 	exposed := false
 	for _, it := range items {
 		s := it.secret
 		if s.Name == "" {
 			continue
+		}
+		if it.value != "" {
+			commandSecrets = append(commandSecrets, mask.Secret{Name: s.Name, Value: it.value})
 		}
 		if !s.MaskEnabled() {
 			exposed = true
@@ -144,7 +152,7 @@ func Run(ctx context.Context, opts Options) (Result, error) {
 		}
 	}
 	m := mask.New(secrets)
-	res.Command = commandLine(opts.Args, m)
+	res.Command = commandLine(opts.Args, mask.New(commandSecrets))
 
 	var need []string
 	for _, it := range items {
@@ -181,8 +189,8 @@ func Run(ctx context.Context, opts Options) (Result, error) {
 	return res, err
 }
 
-// commandLine joins args for the audit log with every maskable value
-// replaced and the result cut at MaxCommandLen.
+// commandLine joins args for the audit log with every resolved secret
+// value replaced and the result cut at MaxCommandLen.
 func commandLine(args []string, m *mask.Masker) string {
 	var b strings.Builder
 	w := m.NewWriter(&b)

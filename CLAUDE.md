@@ -19,7 +19,7 @@ Go 1.24. Tests use only the standard library `testing` package. `hooks/test.sh` 
 - Approval failure is never consent (`internal/approve`): no GUI, missing osascript, unexpected output all mean exit 66.
 - Masking (`internal/mask`) replaces raw, standard base64 and URL-escaped forms; longer patterns first; the writer holds back `max(len(pattern))-1` bytes across writes.
 - `MinMaskableLen = 8` (`internal/config`); shorter values need `mask = false` or exit 67. Auto-mapped dotenv keys follow the same rule: those files hold secrets only.
-- `run` without `--only` must not walk the project tree (`Config.Defaults`); only `All` and a `Find` miss may. Without a project file nothing walks at all: `.seal` is looked up in the working directory and its parents only.
+- `run` without `--only` must not walk the project tree (`Config.Defaults`); only `All` and a `Find` miss may. Without a project file nothing walks at all: `.seal` is looked up from the working directory up to the nearest git root, or `$HOME` if there is no git root, or only the working directory when that is outside `$HOME`. A discovered file must be a regular file owned by the current user and not world-writable.
 - AWS clients are created lazily; `list` and `describe` must never load credentials.
 - `--no-mask` with `--agent` is a config error (64).
 - The clipboard clear helper receives a SHA-256 on stdin, never the value.

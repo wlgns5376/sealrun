@@ -97,6 +97,11 @@ func TestRunExitCodes(t *testing.T) {
 func TestRunWithoutConfig(t *testing.T) {
 	a, _, errb := fixture(t)
 	_ = os.Remove(config.ProjectFile)
+	// A .git here is the trust boundary, so a .seal in the developer's
+	// home is not treated as configuration.
+	if err := os.Mkdir(".git", 0o700); err != nil {
+		t.Fatal(err)
+	}
 	if got := execute(a, []string{"run", "--", "true"}); got != 64 {
 		t.Fatalf("code = %d", got)
 	}
@@ -108,6 +113,11 @@ func TestRunWithoutConfig(t *testing.T) {
 func TestSealFileWithoutConfig(t *testing.T) {
 	a, out, _ := fixture(t)
 	_ = os.Remove(config.ProjectFile)
+	// Stop the .seal walk at this fixture so the developer's home .seal
+	// cannot add a key or fail the run.
+	if err := os.Mkdir(".git", 0o700); err != nil {
+		t.Fatal(err)
+	}
 	if err := os.WriteFile(".seal", []byte("SEAL_TOKEN=testdata-secret-seal\n"), 0o600); err != nil {
 		t.Fatal(err)
 	}
@@ -116,6 +126,30 @@ func TestSealFileWithoutConfig(t *testing.T) {
 	}
 	if got := out.String(); got != "[sealrun:seal_token]\n" {
 		t.Fatalf("stdout = %q", got)
+	}
+}
+
+func TestSealParseErrorWithoutConfig(t *testing.T) {
+	a, _, errb := fixture(t)
+	_ = os.Remove(config.ProjectFile)
+	if err := os.Mkdir(".git", 0o700); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(".seal", []byte("testdata-secret-without-key\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if got := execute(a, []string{"run", "--", "true"}); got != 64 {
+		t.Fatalf("code = %d", got)
+	}
+	msg := errb.String()
+	if !strings.Contains(msg, "expected KEY=VALUE") {
+		t.Fatalf("stderr = %q", msg)
+	}
+	if strings.Contains(msg, "no configuration file") {
+		t.Fatalf("parse error was replaced: %s", msg)
+	}
+	if strings.Contains(msg, "testdata-secret") {
+		t.Fatalf("stderr leaks a value: %s", msg)
 	}
 }
 

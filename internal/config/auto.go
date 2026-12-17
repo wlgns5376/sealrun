@@ -19,7 +19,9 @@ import (
 // because a backend declares its path, or because its name is listed in
 // [backend.dotenv] discover (".seal" when unset) and it sits in the
 // project tree. Without a project file there is no tree: only the working
-// directory and its parents are looked at.
+// directory and its parents are looked at, and only up to the trust
+// boundary (the nearest git root, otherwise $HOME, otherwise the working
+// directory alone when that is outside $HOME).
 //
 // The name is the lower-cased key, prefixed with the instance name of a
 // named backend or with the directory of a discovered file; the
@@ -231,12 +233,23 @@ func (c *Config) chain(cwd string) ([]Secret, error) {
 	return out, nil
 }
 
-// above is chain without a project file: every parent of cwd is looked
-// at, names carry no directory prefix and the nearest file wins a name.
+// above is chain without a project file: parents of cwd are looked at
+// until the trust boundary, names carry no directory prefix and the
+// nearest file wins a name. Two keys that differ only in case are an
+// error, in one file or across the directories that were searched.
 func (c *Config) above(cwd string) ([]Secret, error) {
+	dir, err := filepath.Abs(cwd)
+	if err != nil {
+		return nil, err
+	}
+	dir = filepath.Clean(dir)
+	stop, err := trustStop(dir)
+	if err != nil {
+		return nil, err
+	}
 	var out []Secret
-	seen := map[string]bool{}
-	for dir := cwd; ; dir = filepath.Dir(dir) {
+	seen := map[string]seenAuto{}
+	for {
 		for _, name := range c.Discover {
 			path := filepath.Join(dir, name)
 			ss, err := c.fileSecrets(path, discoveredPrefix+filepath.ToSlash(path), "")
@@ -244,16 +257,82 @@ func (c *Config) above(cwd string) ([]Secret, error) {
 				return nil, err
 			}
 			for _, s := range ss {
-				if !seen[s.Name] {
-					seen[s.Name] = true
-					out = append(out, s)
+				if prev, ok := seen[s.Name]; ok {
+					if prev.key != s.Key {
+						return nil, fmt.Errorf("secret %q is defined by both %s and %s; rename a key or add an explicit [secrets] entry", s.Name, prev.file, s.File)
+					}
+					continue // same key: the nearer file already won
 				}
+				seen[s.Name] = seenAuto{key: s.Key, file: s.File}
+				out = append(out, s)
 			}
 		}
-		if filepath.Dir(dir) == dir {
+		if dir == stop {
 			return out, nil
 		}
+		parent := filepath.Dir(dir)
+		if parent == dir {
+			return out, nil
+		}
+		dir = parent
 	}
+}
+
+// seenAuto is the nearest auto-mapped key kept for a lowered name.
+type seenAuto struct {
+	key  string
+	file string
+}
+
+// trustStop is the last directory above may search. The nearest directory
+// that contains .git wins. Without one, the search stops at the user's
+// home when cwd is inside it, and at cwd when it is not.
+func trustStop(cwd string) (string, error) {
+	dir := cwd
+	for {
+		if gitRoot(dir) {
+			return dir, nil
+		}
+		parent := filepath.Dir(dir)
+		if parent == dir {
+			break
+		}
+		dir = parent
+	}
+	home, err := os.UserHomeDir()
+	if err != nil {
+		return cwd, nil
+	}
+	home, err = filepath.Abs(home)
+	if err != nil {
+		return cwd, nil
+	}
+	home = filepath.Clean(home)
+	if dirContains(home, cwd) {
+		return home, nil
+	}
+	return cwd, nil
+}
+
+// gitRoot reports whether dir contains a .git entry (directory, file or
+// symlink). The entry is not followed.
+func gitRoot(dir string) bool {
+	_, err := os.Lstat(filepath.Join(dir, ".git"))
+	return err == nil
+}
+
+// dirContains reports whether child is parent or a directory inside it.
+func dirContains(parent, child string) bool {
+	parent = filepath.Clean(parent)
+	child = filepath.Clean(child)
+	if parent == child {
+		return true
+	}
+	rel, err := filepath.Rel(parent, child)
+	if err != nil || rel == ".." || strings.HasPrefix(rel, ".."+string(filepath.Separator)) || filepath.IsAbs(rel) {
+		return false
+	}
+	return true
 }
 
 // walk returns the keys of every discovered file under the project root;
@@ -319,7 +398,7 @@ func (c *Config) fileSecrets(path, backendID, prefix string) ([]Secret, error) {
 	if err != nil {
 		return nil, err
 	}
-	f, err := os.Open(abs)
+	f, err := openDotenvFile(abs)
 	if errors.Is(err, os.ErrNotExist) {
 		return nil, nil
 	}
@@ -351,6 +430,34 @@ func (c *Config) fileSecrets(path, backendID, prefix string) ([]Secret, error) {
 		out = append(out, Secret{Name: name, Backend: backendID, Key: k, Env: k, Source: SourceAuto, File: abs})
 	}
 	return out, nil
+}
+
+// openDotenvFile opens path only when it is a regular file owned by the
+// current user and not world-writable. A missing file is os.ErrNotExist.
+// The open uses O_NOFOLLOW so a symlink swapped in after the lstat is
+// not followed, and O_NONBLOCK so a FIFO swapped in cannot block.
+func openDotenvFile(path string) (*os.File, error) {
+	fi, err := os.Lstat(path)
+	if err != nil {
+		return nil, err
+	}
+	if err := trustedRegular(path, fi); err != nil {
+		return nil, err
+	}
+	f, err := openNoFollow(path)
+	if err != nil {
+		return nil, err
+	}
+	st, err := f.Stat()
+	if err != nil {
+		_ = f.Close()
+		return nil, err
+	}
+	if err := trustedRegular(path, st); err != nil {
+		_ = f.Close()
+		return nil, err
+	}
+	return f, nil
 }
 
 // explicitKey reports whether an explicit secret reads key from the

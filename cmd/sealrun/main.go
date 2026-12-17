@@ -117,14 +117,20 @@ func (a *app) loadConfig() (*config.Config, error) {
 }
 
 // load reads the configuration files. Without any file, .seal files in
-// the working directory or its parents are enough to go on.
+// the working directory or its parents are enough to go on. A failure
+// while reading those files is returned as itself; ErrNotFound is only
+// the case where no file and no .seal was found.
 func (a *app) load() (*config.Config, error) {
 	cfg, err := config.Load(a.projectPath, a.globalPath)
 	if !errors.Is(err, config.ErrNotFound) {
 		return cfg, err
 	}
 	cfg = config.Default()
-	if found, ferr := cfg.All(cwd()); ferr != nil || len(found) == 0 {
+	found, ferr := cfg.All(cwd())
+	if ferr != nil {
+		return nil, ferr
+	}
+	if len(found) == 0 {
 		return nil, err
 	}
 	return cfg, nil
