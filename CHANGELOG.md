@@ -39,7 +39,7 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and 
 ### Fixed
 
 - Claude Code plugin manifest license is `Apache-2.0`, matching `LICENSE`, the READMEs, and the Homebrew cask.
-- Guard hook: `security` password flags still match when quoted (`"-w"`, `'-w'`, `"-g"`, `"-d"`); `.envrc` reads are blocked the same way as `.env`; input redirection with no space (`cat<.env`, `head<.env`, `<.seal`) is blocked. `add-generic-password -w` and `find-generic-password` without those flags still pass.
+- Guard hook: `security` password flags still match when quoted (`"-w"`, `'-w'`, `"-g"`, `"-d"`), including when `;|&<>` follows with no space; `.envrc` reads are blocked the same way as `.env`; input redirection with no space (`cat<.env`, `head<.env`, `<.seal`, `<".env"`) is blocked. `add-generic-password -w` and `find-generic-password` without those flags still pass. Command splitting no longer depends on GNU sed.
 
 ## [0.1.0] - unreleased
 

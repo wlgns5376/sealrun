@@ -55,6 +55,21 @@ check deny "security find-internet-password -s example.com '-g'"
 check deny 'security dump-keychain -d login.keychain'
 check deny 'security dump-keychain "-d"'
 check deny "security dump-keychain '-d' login.keychain"
+check deny 'security find-generic-password -s sealrun -a db/password "-w"; true'
+check deny 'security find-generic-password -s sealrun -a db/password "-w"|cat'
+check deny 'security find-generic-password -s sealrun -a db/password "-w"&&true'
+check deny 'security find-generic-password -s sealrun -a db/password "-w">/tmp/out'
+check deny "security find-generic-password -s sealrun -a db/password '-w'; true"
+check deny 'security find-generic-password -s sealrun -a db/password "-g"; true'
+check deny 'security dump-keychain "-d"; true'
+check deny 'security find-generic-password -s sealrun -a db/password -w>/tmp/out'
+check deny 'security find-generic-password -s "$(echo sealrun;)" -a db/password -w'
+check deny '<".seal"'
+check deny "<' .env'"
+check deny '< ".env"'
+check deny '< "./.seal"'
+check deny '<".envrc"'
+check deny 'cat<".env"'
 check deny 'cat .envrc'
 check deny 'grep TOKEN .envrc'
 check deny 'head -5 app/.envrc.local'
@@ -104,6 +119,9 @@ check pass 'head<README.md'
 check pass 'cat<.env.example'
 check pass '<.env.example'
 check pass '<README.md'
+check pass '<".env.example"'
+check pass '<".sealrun.toml"'
+check pass 'security add-generic-password -s sealrun -a db/password "-w"; true'
 check pass ''
 
 printf '%d passed, %d failed\n' "$pass" "$fail"

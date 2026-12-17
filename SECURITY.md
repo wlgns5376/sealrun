@@ -35,7 +35,7 @@ With no project file, nothing is searched downward. The walk goes up from the wo
 - It is not a defense against the same user. A same-user process can read the file, or replace it with another regular file the user owns.
 - The parent directory's mode is not checked.
 - A hard link is a regular file. If the user owns it, it is read.
-- Non-Unix builds have no `O_NOFOLLOW`. The `lstat` check is the only one, so a swap between `lstat` and `open` is possible.
+- Non-Unix builds have no `O_NOFOLLOW`. `openNoFollow` is `os.Open`, which follows symlinks. The opened descriptor is still stat'd and rejected unless it is a regular file that is not world-writable, and there is no owner check. A symlink swapped in after `lstat` is read when its target passes that second check. A swap to a directory, fifo, or device is still rejected.
 - `.sealrun.toml` and the global config are read with `os.Stat` / `os.ReadFile`, which follow symlinks. Those files hold mappings, not values. A symlink at that name is accepted.
 - Listing keys and reading the value are separate opens. `openDotenvFile` runs when the file's keys are enumerated. `internal/backend/dotenv` later reads the value with `os.Open`, which follows symlinks and does not repeat the owner or file-type check. An explicit secret selected with `--only` is resolved on that second path without the enumeration check.
 - The guard hook matches command text. It does not resolve a symlink, so `cat link` is not blocked when `link` points at `.seal`.
