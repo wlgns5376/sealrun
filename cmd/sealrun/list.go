@@ -24,7 +24,11 @@ func newListCmd(a *app) *cobra.Command {
 			}
 			w := tabwriter.NewWriter(a.stdout, 2, 8, 2, ' ', 0)
 			fmt.Fprintln(w, "NAME\tBACKEND\tENV\tAPPROVE\tMASK\tSOURCE")
-			for _, s := range cfg.Secrets() {
+			secrets, err := cfg.All(cwd())
+			if err != nil {
+				return &run.Error{Code: run.ExitConfig, Err: err}
+			}
+			for _, s := range secrets {
 				fmt.Fprintf(w, "%s\t%s\t%s\t%s\t%s\t%s\n",
 					s.Name, s.Backend, s.Env, yesNo(s.Approve), yesNo(s.MaskEnabled()), s.Source)
 			}
@@ -75,9 +79,9 @@ func newDescribeCmd(a *app) *cobra.Command {
 			if err != nil {
 				return err
 			}
-			s, ok := cfg.Get(args[0])
-			if !ok {
-				return &run.Error{Code: run.ExitConfig, Err: fmt.Errorf("unknown secret %q", args[0])}
+			s, err := find(cfg, args[0])
+			if err != nil {
+				return err
 			}
 			w := tabwriter.NewWriter(a.stdout, 0, 8, 1, ' ', 0)
 			fmt.Fprintf(w, "name:\t%s\n", s.Name)
@@ -91,7 +95,7 @@ func newDescribeCmd(a *app) *cobra.Command {
 			fmt.Fprintf(w, "mask:\t%s\n", yesNo(s.MaskEnabled()))
 			fmt.Fprintf(w, "source:\t%s\n", s.Source)
 
-			b, ok := a.backends(cfg)[s.Backend]
+			b, ok := run.BackendFor(a.backends(cfg), s)
 			if !ok {
 				fmt.Fprintf(w, "value:\tbackend %q not available\n", s.Backend)
 			} else if v, err := b.Resolve(cmd.Context(), s.Key, s.Field); err != nil {

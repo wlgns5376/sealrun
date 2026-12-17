@@ -65,16 +65,31 @@ type Options struct {
 	Approve func(names []string, agent bool) (bool, error)
 	Args    []string
 	Env     []string // base environment; nil means os.Environ()
-	Stdin   io.Reader
-	Stdout  io.Writer
-	Stderr  io.Writer
+	// Dir is the directory auto-mapped dotenv files are looked up from;
+	// empty means the working directory.
+	Dir    string
+	Stdin  io.Reader
+	Stdout io.Writer
+	Stderr io.Writer
 }
+
+// MaxCommandLen caps Result.Command so an audit line stays far below the
+// log reader's line limit.
+const MaxCommandLen = 1024
 
 // Result describes what happened, for the audit log.
 type Result struct {
 	Exit     int
 	Names    []string
 	Approved *bool
+	// Exposed is true when the child ran with at least one secret whose
+	// output was not masked (--no-mask or mask = false).
+	Exposed bool
+	// Command is the command line with every resolved secret value
+	// replaced, including secrets with mask = false, cut at
+	// MaxCommandLen. Output masking is separate. It stays empty until
+	// every secret has resolved.
+	Command string
 }
 
 type resolved struct {
@@ -111,19 +126,33 @@ func Run(ctx context.Context, opts Options) (Result, error) {
 		return res, err
 	}
 
-	var masked []mask.Secret
+	var secrets []mask.Secret
+	// commandSecrets redacts the audit log even when output masking is
+	// off (mask = false, and --no-mask). The output masker stays as it was.
+	var commandSecrets []mask.Secret
+	exposed := false
 	for _, it := range items {
 		s := it.secret
-		if s.Name == "" || !s.MaskEnabled() {
+		if s.Name == "" {
+			continue
+		}
+		if it.value != "" {
+			commandSecrets = append(commandSecrets, mask.Secret{Name: s.Name, Value: it.value})
+		}
+		if !s.MaskEnabled() {
+			exposed = true
 			continue
 		}
 		if len(it.value) < config.MinMaskableLen && !s.MaskSpecified() {
 			return res, fail(ExitUnmaskable, "secret %q is shorter than %d characters; set mask = false to allow it", s.Name, config.MinMaskableLen)
 		}
-		if !opts.NoMask {
-			masked = append(masked, mask.Secret{Name: s.Name, Value: it.value})
+		secrets = append(secrets, mask.Secret{Name: s.Name, Value: it.value})
+		if opts.NoMask {
+			exposed = true
 		}
 	}
+	m := mask.New(secrets)
+	res.Command = commandLine(opts.Args, mask.New(commandSecrets))
 
 	var need []string
 	for _, it := range items {
@@ -154,25 +183,56 @@ func Run(ctx context.Context, opts Options) (Result, error) {
 		env = setEnv(env, it.env, it.value)
 	}
 
-	code, err := execute(ctx, opts, env, mask.New(masked))
+	res.Exposed = exposed
+	code, err := execute(ctx, opts, env, m)
 	res.Exit = code
 	return res, err
+}
+
+// commandLine joins args for the audit log with every resolved secret
+// value replaced and the result cut at MaxCommandLen.
+func commandLine(args []string, m *mask.Masker) string {
+	var b strings.Builder
+	w := m.NewWriter(&b)
+	_, _ = w.Write([]byte(strings.Join(args, " ")))
+	_ = w.Close()
+	s := b.String()
+	if len(s) > MaxCommandLen {
+		s = s[:MaxCommandLen] + "..."
+	}
+	return s
 }
 
 // selectItems picks the secrets to inject and the env names they go to.
 func selectItems(opts Options) ([]resolved, error) {
 	cfg := opts.Config
+	dir := opts.Dir
+	if dir == "" {
+		dir, _ = os.Getwd()
+	}
 	var items []resolved
 	if len(opts.Only) == 0 {
-		for _, s := range cfg.Secrets() {
+		secrets, err := cfg.Defaults(dir)
+		if err != nil {
+			return nil, fail(ExitConfig, "%w", err)
+		}
+		for _, s := range secrets {
 			items = append(items, resolved{secret: s, env: s.Env})
 		}
 	} else {
+		byEnv := map[string]string{}
 		for _, name := range opts.Only {
-			s, ok := cfg.Get(name)
+			s, ok, err := cfg.Find(name, dir)
+			if err != nil {
+				return nil, fail(ExitConfig, "%w", err)
+			}
 			if !ok {
 				return nil, fail(ExitConfig, "unknown secret %q", name)
 			}
+			if other, dup := byEnv[s.Env]; dup && other != s.Name {
+				return nil, fail(ExitConfig, "env %q is used by both %q and %q", s.Env, other, s.Name)
+			}
+			byEnv[s.Env] = s.Name
 			items = append(items, resolved{secret: s, env: s.Env})
 		}
 	}
@@ -200,7 +260,10 @@ func selectItems(opts Options) ([]resolved, error) {
 			continue
 		}
 		name := strings.TrimPrefix(v, RefScheme)
-		s, ok := cfg.Get(name)
+		s, ok, err := cfg.Find(name, dir)
+		if err != nil {
+			return nil, fail(ExitConfig, "%w", err)
+		}
 		if !ok {
 			return nil, fail(ExitConfig, "%s: %s: unknown secret %q", opts.EnvFile, k, name)
 		}
@@ -220,7 +283,7 @@ func resolveAll(ctx context.Context, opts Options, items []resolved) error {
 			items[i].value = v
 			continue
 		}
-		b, ok := opts.Backends[s.Backend]
+		b, ok := BackendFor(opts.Backends, s)
 		if !ok || b == nil {
 			return fail(ExitConfig, "secret %q: backend %q is not available", s.Name, s.Backend)
 		}
@@ -235,6 +298,16 @@ func resolveAll(ctx context.Context, opts Options, items []resolved) error {
 		items[i].value = v
 	}
 	return nil
+}
+
+// BackendFor returns the backend that resolves s: the dotenv file an
+// auto-mapped secret was found in, otherwise its configured backend.
+func BackendFor(backends map[string]backend.Backend, s config.Secret) (backend.Backend, bool) {
+	if s.File != "" {
+		return dotenv.New(s.File), true
+	}
+	b, ok := backends[s.Backend]
+	return b, ok
 }
 
 // execute starts the child, forwards SIGINT/SIGTERM to it and maps its
