@@ -12,7 +12,6 @@ import (
 	"os/signal"
 	"sort"
 	"strings"
-	"sync"
 	"syscall"
 
 	"github.com/wlgns5376/sealrun/internal/backend"
@@ -310,35 +309,40 @@ func BackendFor(backends map[string]backend.Backend, s config.Secret) (backend.B
 	return b, ok
 }
 
+// quietWriter hides a destination write error. os/exec turns a copy error
+// into the command's result when the child itself exited 0, and a closed
+// stdout (a pager that quit, a broken pipe) must not replace that status.
+type quietWriter struct{ dst io.Writer }
+
+func (q quietWriter) Write(p []byte) (int, error) {
+	_, _ = q.dst.Write(p)
+	return len(p), nil
+}
+
 // execute starts the child, forwards SIGINT/SIGTERM to it and maps its
 // termination to an exit code.
+//
+// Masked stdout and stderr are handed to os/exec as writers. It copies
+// the pipes itself and does not close them until that copy has finished.
+// Reading StdoutPipe or StderrPipe from another goroutine and calling
+// Wait first is not safe: Wait closes those read ends as soon as the
+// child exits and discards bytes still sitting in the pipe, so a short
+// write can disappear entirely and the caller sees an empty stream.
 func execute(ctx context.Context, opts Options, env []string, m *mask.Masker) (int, error) {
 	cmd := exec.CommandContext(ctx, opts.Args[0], opts.Args[1:]...)
 	cmd.Env = env
 	cmd.Stdin = opts.Stdin
 
-	var wg sync.WaitGroup
 	var closers []*mask.Writer
 	if opts.NoMask {
 		cmd.Stdout = opts.Stdout
 		cmd.Stderr = opts.Stderr
 	} else {
-		for _, pair := range []struct {
-			dst  io.Writer
-			pipe func() (io.ReadCloser, error)
-		}{{opts.Stdout, cmd.StdoutPipe}, {opts.Stderr, cmd.StderrPipe}} {
-			r, err := pair.pipe()
-			if err != nil {
-				return ExitConfig, fail(ExitConfig, "pipe: %w", err)
-			}
-			w := m.NewWriter(pair.dst)
-			closers = append(closers, w)
-			wg.Add(1)
-			go func() {
-				defer wg.Done()
-				_, _ = io.Copy(w, r)
-			}()
-		}
+		outW := m.NewWriter(quietWriter{dst: opts.Stdout})
+		errW := m.NewWriter(quietWriter{dst: opts.Stderr})
+		cmd.Stdout = outW
+		cmd.Stderr = errW
+		closers = []*mask.Writer{outW, errW}
 	}
 
 	if err := cmd.Start(); err != nil {
@@ -355,7 +359,9 @@ func execute(ctx context.Context, opts Options, env []string, m *mask.Masker) (i
 		for {
 			select {
 			case s := <-sigs:
-				_ = cmd.Process.Signal(s)
+				if cmd.Process != nil {
+					_ = cmd.Process.Signal(s)
+				}
 			case <-done:
 				return
 			}
@@ -365,7 +371,6 @@ func execute(ctx context.Context, opts Options, env []string, m *mask.Masker) (i
 	waitErr := cmd.Wait()
 	close(done)
 	signal.Stop(sigs)
-	wg.Wait()
 	for _, w := range closers {
 		_ = w.Close()
 	}

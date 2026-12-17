@@ -44,6 +44,7 @@ The single progress record for sealrun. Read it before starting work; when an it
 
 ## Done
 
+- 2026-12-17 — `run` keeps a short final write. Masking goes through the writers `os/exec` copies before it closes the pipes, so a command that prints one line and exits no longer comes back with an empty stdout. That was the `TestDiscover/nearest_file_wins` CI failure.
 - 2026-12-17 — Without a project file, `.seal` lookup stops at the git root (or `$HOME`, or the working directory when that is outside `$HOME`). Discovered files must be regular, owned by the current user and not world-writable. Case-only key clashes and `.seal` parse errors surface without a project file. Audit `command` masks `mask = false` values too.
 - 2026-12-17 — CI lint green again: golangci-lint pinned to v2.16.0, `std-error-handling` exclusion preset restores v1's default errcheck exclusions.
 - 2026-12-14 — `.seal` is discovered by default (no `discover` setting, works without any configuration file by looking at parents only); `doctor` warns about auto-mapped dotenv files git does not ignore; guard hook covers `.seal`.
