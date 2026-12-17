@@ -16,4 +16,4 @@ jobs:
       - run: bash hooks/test.sh
       - uses: golangci/golangci-lint-action@v8
         with:
-          version: latest
+          version: v2.16.0
