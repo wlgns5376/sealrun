@@ -5,6 +5,10 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/) and 
 
 ## [Unreleased]
 
+### Fixed
+
+- `run` no longer drops a short burst of command output. Masking used to read the child's stdout and stderr from pipes that `Wait` closes when the process exits, so a line written immediately before exit could be discarded and the caller saw an empty stream.
+
 ### Added
 
 - `SECURITY.md`: local threat model, `.seal` discovery limits, the guard hook's boundary, and how to report a vulnerability.

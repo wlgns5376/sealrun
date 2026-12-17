@@ -13,7 +13,7 @@ pw=[sealrun:db/password]
 
 Built for coding agents (Claude Code, Codex) that need to *use* a credential — connect to a DB, call an API, run a migration — but must never have the value land in their context window or session log.
 
-> Status: v0.1.0, macOS first. Linux builds work but have no approval dialog. Protection is **best-effort** — see [Threat model](#threat-model).
+> Status: v0.1.0, macOS first. Linux (amd64) builds work but have no approval dialog. Protection is **best-effort** — see [Threat model](#threat-model).
 
 ## Install
 

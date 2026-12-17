@@ -105,6 +105,35 @@ func code(t *testing.T, err error) int {
 	return e.Code
 }
 
+// TestRunShortOutputSurvivesExit repeats a one-line masked write. Reading
+// StdoutPipe and then calling Wait drops bytes still buffered when the
+// child exits; under the race detector that came back as an empty string
+// (TestDiscover/nearest_file_wins on CI).
+func TestRunShortOutputSurvivesExit(t *testing.T) {
+	const rounds = 80
+	for i := 0; i < rounds; i++ {
+		opts, out, errb := newOpts(t, "sh", "-c", `printf '%s\n' "$DB_PASSWORD"; printf '%s\n' "$DB_PASSWORD" >&2`)
+		opts.Only = []string{"db/password"}
+		res, err := Run(context.Background(), opts)
+		if err != nil {
+			t.Fatalf("round %d: %v", i, err)
+		}
+		if res.Exit != 0 {
+			t.Fatalf("round %d: exit = %d", i, res.Exit)
+		}
+		const want = "[sealrun:db/password]\n"
+		if got := out.String(); got != want {
+			t.Fatalf("round %d: stdout = %q, want %q", i, got, want)
+		}
+		if got := errb.String(); got != want {
+			t.Fatalf("round %d: stderr = %q, want %q", i, got, want)
+		}
+		if strings.Contains(out.String()+errb.String(), "hunter22-secret") {
+			t.Fatalf("round %d: value leaked", i)
+		}
+	}
+}
+
 func TestRunMasksOutput(t *testing.T) {
 	opts, out, errb := newOpts(t, "sh", "-c", `echo "pw=$DB_PASSWORD"; echo "$DB_PASSWORD" >&2; exit 3`)
 	opts.Only = []string{"db/password"}
