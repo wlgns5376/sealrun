@@ -23,7 +23,39 @@
 #   "hooks": {"PreToolUse": [{"matcher": "Bash", "hooks": [
 #     {"type": "command", "command": "/path/to/sealrun-guard.sh"}]}]}
 
-cmd=$(jq -r '.tool_input.command // ""' 2>/dev/null)
+# unfold removes a backslash-newline the way the shell does (line
+# continuation), including inside double quotes. Inside single quotes the
+# pair is literal and is kept. Done before matching so "< \\\n.env" is
+# seen as "<.env", not as two lines.
+unfold() {
+  local s=$1 i=0 n=${#1} q= out= c next
+  while [ "$i" -lt "$n" ]; do
+    c=${s:i:1}
+    if [ "$q" != "'" ] && [ "$c" = '\' ]; then
+      next=${s:i+1:1}
+      if [ "$next" = $'\n' ]; then
+        i=$((i + 2))
+        continue
+      fi
+      if [ "$next" = $'\r' ] && [ "${s:i+2:1}" = $'\n' ]; then
+        i=$((i + 3))
+        continue
+      fi
+    fi
+    if [ "$c" = "'" ] || [ "$c" = '"' ]; then
+      if [ -z "$q" ]; then
+        q=$c
+      elif [ "$c" = "$q" ]; then
+        q=
+      fi
+    fi
+    out=$out$c
+    i=$((i + 1))
+  done
+  printf '%s' "$out"
+}
+
+cmd=$(unfold "$(jq -r '.tool_input.command // ""' 2>/dev/null)")
 [ -z "$cmd" ] && exit 0
 
 deny() {
@@ -56,6 +88,8 @@ segments() {
       continue
     fi
     if [ "$c" = '\' ]; then
+      # A continuation was already removed by unfold. Any other escaped
+      # character stays in this segment, including an escaped separator.
       out=$out$c${s:i+1:1}
       i=$((i + 2))
       continue
