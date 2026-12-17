@@ -213,11 +213,11 @@ Child stdout and stderr go through a pipe and are rewritten as a stream. For eve
 
 `hooks/sealrun-guard.sh` is a Claude Code `PreToolUse` hook for `Bash`. It blocks, with a message pointing at `sealrun run --agent --only <name>` / `sealrun list|describe`:
 
-- `cat|head|tail|less|grep|sed|awk|...` on `.env*`, `.seal`, `.secret` and `.secrets` files (a `discover` name of your own is not covered)
+- `cat|head|tail|less|grep|sed|awk|...` on `.env*`, `.envrc`, `.seal`, `.secret` and `.secrets` files, including input redirection with no space (`cat<.env`, `head<.env`, `<.seal`). A `discover` name of your own is not covered
 - `aws secretsmanager get-secret-value` / `batch-get-secret-value`
 - `aws ssm get-parameter(s) --with-decryption`
 - bare `env`, `printenv`, `export -p`
-- `security find-generic-password` / `find-internet-password` with `-w` or `-g`, `security dump-keychain -d`
+- `security find-generic-password` / `find-internet-password` with `-w` or `-g`, and `security dump-keychain -d`, including those flags quoted (`"-w"`, `'-w'`, `"-d"`)
 - `sealrun get`, `sealrun run --no-mask`, and `sealrun run` without `--agent`
 
 The hook always exits 0 and returns a deny decision; it is not a sandbox. `hooks/test.sh` holds the case table.
@@ -240,7 +240,7 @@ The hook always exits 0 and returns a deny decision; it is not a sandbox. `hooks
 - a secret sitting in the middle of a larger base64 blob (alignment shifts the encoding; only offset 0 is matched)
 - values shorter than 8 characters (refused unless `mask = false`)
 
-sealrun narrows the accidental paths. It does not defend against an agent that is actively trying to exfiltrate, and it is not a replacement for scoped credentials and short-lived sessions.
+sealrun narrows the accidental paths. It does not defend against an agent that is actively trying to exfiltrate, and it is not a replacement for scoped credentials and short-lived sessions. Discovery limits, the guard hook's boundary, and how to report a vulnerability are in [SECURITY.md](SECURITY.md).
 
 ## How it compares
 

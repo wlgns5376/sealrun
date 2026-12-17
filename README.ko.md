@@ -213,11 +213,11 @@ path = "ci/secrets.env"        # 이름 앞에 backend 이름이 붙음: ci/toke
 
 `hooks/sealrun-guard.sh` 는 Claude Code 의 `Bash` 용 `PreToolUse` 훅입니다. 아래 명령을 차단하고 `sealrun run --agent --only <name>` / `sealrun list|describe` 를 쓰라는 메시지를 돌려줍니다.
 
-- `.env*`, `.seal`, `.secret`, `.secrets` 파일에 대한 `cat|head|tail|less|grep|sed|awk|...` (`discover` 에 직접 정한 다른 이름은 막지 못함)
+- `.env*`, `.envrc`, `.seal`, `.secret`, `.secrets` 파일에 대한 `cat|head|tail|less|grep|sed|awk|...`. 공백 없는 입력 리다이렉션(`cat<.env`, `head<.env`, `<.seal`)도 포함. `discover` 에 직접 정한 다른 이름은 막지 못함
 - `aws secretsmanager get-secret-value` / `batch-get-secret-value`
 - `aws ssm get-parameter(s) --with-decryption`
 - 인자 없는 `env`, `printenv`, `export -p`
-- `-w` 나 `-g` 를 붙인 `security find-generic-password` / `find-internet-password`, `security dump-keychain -d`
+- `-w` 나 `-g` 를 붙인 `security find-generic-password` / `find-internet-password`, `security dump-keychain -d`. 플래그를 따옴표로 감싼 `"-w"`, `'-w'`, `"-d"` 도 같음
 - `sealrun get`, `sealrun run --no-mask`, `--agent` 없는 `sealrun run`
 
 훅은 항상 종료 코드 0 으로 deny 결정을 돌려줍니다. 샌드박스가 아닙니다. 케이스 표는 `hooks/test.sh` 에 있습니다.
@@ -240,7 +240,7 @@ path = "ci/secrets.env"        # 이름 앞에 backend 이름이 붙음: ci/toke
 - 큰 base64 덩어리 중간에 낀 시크릿 (정렬이 달라지면 인코딩이 바뀜. offset 0 만 매칭)
 - 8자 미만 값 (`mask = false` 가 아니면 거부)
 
-sealrun 은 실수로 새는 경로를 줄여줍니다. 값을 빼내려고 적극적으로 시도하는 에이전트는 막지 못하며, 범위가 좁은 자격증명과 짧은 세션을 대신하지 않습니다.
+sealrun 은 실수로 새는 경로를 줄여줍니다. 값을 빼내려고 적극적으로 시도하는 에이전트는 막지 못하며, 범위가 좁은 자격증명과 짧은 세션을 대신하지 않습니다. 탐색 한계, 가드 훅의 경계, 취약점 제보 방법은 [SECURITY.md](SECURITY.md) 에 있습니다.
 
 ## 비교
 

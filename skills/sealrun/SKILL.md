@@ -78,13 +78,13 @@ workaround to look for.
 
 ## Never
 
-- Read dotenv files (`.env*`, `*.env`, `.seal`, `.secret`, or any `path` /
-  `discover` name under `[backend.dotenv]`) with cat/grep/sed/head/diff/python or any other tool.
+- Read dotenv files (`.env*`, `.envrc`, `*.env`, `.seal`, `.secret`, or any `path` /
+  `discover` name under `[backend.dotenv]`) with cat/grep/sed/head/diff/python or any other tool, including input redirection (`cat<.seal`, `<.env`).
 - Remove `approve = true` from, or add `mask = false` to, a mapping in
   `.sealrun.toml` without the user's explicit OK.
 - Run `env`, `printenv`, `export -p`.
 - Call `aws secretsmanager get-secret-value` or `aws ssm get-parameter --with-decryption`.
-- Call `security find-generic-password` / `find-internet-password` with `-w` or `-g`, or `security dump-keychain -d`.
+- Call `security find-generic-password` / `find-internet-password` with `-w` or `-g`, or `security dump-keychain -d`. A quoted flag (`"-w"`, `'-w'`, `"-d"`) is the same flag.
 - Use `sealrun get` (human-only, copies to clipboard) or `sealrun run --no-mask`.
 - Run `sealrun run` without `--agent`.
 - Echo, log, or write a secret env var to a file from inside the child command.
